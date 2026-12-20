@@ -1,4 +1,4 @@
-name: Build & Package
+name: CI
 
 on:
   push:
@@ -10,6 +10,9 @@ on:
   # duplicating those steps in a second workflow file.
   workflow_call: {}
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -20,7 +23,7 @@ jobs:
         with:
           node-version: 22
 
-      - run: npm install
+      - run: npm ci
 
       - run: npm run build
 

@@ -1,7 +1,7 @@
 name: Release
 
 # Tag push only — not every push to main. A plain merge to main just
-# runs build.yml (the CI gate); nothing gets released until an actual
+# runs ci.yml (the CI gate); nothing gets released until an actual
 # vX.Y.Z tag lands, so a GitHub Release only gets created once per
 # version, and it's always built from a tag whose package.json version
 # matches (github-push.sh enforces that before it ever pushes the tag).
@@ -10,12 +10,12 @@ on:
     tags: ["v*"]
 
 jobs:
-  # Re-runs the same build/lint/test/package gate as build.yml (via
+  # Re-runs the same build/lint/test/package gate as ci.yml (via
   # workflow_call) so a release can't publish a .vsix that wouldn't
   # have passed CI, and produces the "vsix" artifact this job reuses
   # below instead of building it a second time.
   build:
-    uses: ./.github/workflows/build.yml
+    uses: ./.github/workflows/ci.yml
 
   release:
     needs: build

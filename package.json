@@ -157,14 +157,13 @@
     "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
-    "@types/vscode": "^1.136.0",
     "@types/node": "^26.6.5",
-    "typescript": "^7.0.2",
-    "esbuild": "^0.28.2",
-    "@vscode/vsce": "^4.0.0",
-    "vitest": "^5.0.5",
+    "@types/vscode": "^1.136.0",
     "@vitest/coverage-v8": "^5.0.5",
+    "@vscode/vsce": "^4.0.0",
+    "esbuild": "^0.28.2",
     "jsdom": "^30.1.3",
-    "c8": "^12.0.0"
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.5"
   }
 }
