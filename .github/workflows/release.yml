@@ -9,6 +9,9 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 jobs:
   # Re-runs the same build/lint/test/package gate as ci.yml (via
   # workflow_call) so a release can't publish a .vsix that wouldn't

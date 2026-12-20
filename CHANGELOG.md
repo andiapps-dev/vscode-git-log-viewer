@@ -12,6 +12,8 @@ like `v0.5.0`, and each one gets its own section below.
 - Updated build and test dependencies to clear high and critical `npm audit`
   findings. The extension has no runtime dependencies, so its behaviour is
   unchanged.
+- Forced `minimatch` to 11.0.19 under `@vscode/vsce` to clear two moderate
+  advisories, and limited the release workflow token to read by default.
 
 ### Changed
 
