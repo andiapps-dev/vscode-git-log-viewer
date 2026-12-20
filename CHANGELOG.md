@@ -5,6 +5,21 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project uses [Semantic Versioning](https://semver.org/) — tags look
 like `v0.5.0`, and each one gets its own section below.
 
+## [Unreleased]
+
+### Security
+
+- Updated build and test dependencies to clear high and critical `npm audit`
+  findings. The extension has no runtime dependencies, so its behaviour is
+  unchanged.
+
+### Changed
+
+- Updated dependencies: `vitest` and `@vitest/coverage-v8` to 5.1.2,
+  `@vscode/vsce` to 4.1.0, and `@types/node` to 26.6.12.
+- The `.vsix` no longer includes repository files (CI workflows, security
+  policy, test configuration).
+
 ## [0.5.5] - 2026-12-20
 
 ### Fixed

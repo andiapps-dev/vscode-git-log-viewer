@@ -4,6 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Has to stay in step with engines.vscode; vsce refuses to package
+    # otherwise. Raise both by hand.
+    ignore:
+      - dependency-name: "@types/vscode"
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
