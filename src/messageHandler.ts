@@ -23,7 +23,7 @@ export interface DiffOpener {
 
 export interface PanelCreator {
     createBlamePanel(sha: string, filePath: string): void;
-    createComparePanel(sha1: string, sha2: string): void;
+    createComparePanel(sha1: string, sha2: string, comparePath?: string): void;
     createFileLogPanel(filePath: string): void;
 }
 
@@ -197,14 +197,19 @@ export class MessageHandler {
             await this.diffOpener.openDiff(msg.sha1, msg.sha2, filePath);
             return;
         }
-        this.panelCreator.createComparePanel(msg.sha1, msg.sha2);
+        let comparePath: string | undefined;
+        if (this.initialState.targetPath) {
+            const rel = path.relative(this.repoRoot, this.initialState.targetPath);
+            if (rel) comparePath = rel;
+        }
+        this.panelCreator.createComparePanel(msg.sha1, msg.sha2, comparePath);
     }
 
     private async onRequestCompareFiles(): Promise<void> {
         const { sha1, sha2 } = this.initialState;
         if (!sha1 || !sha2) return;
         const [files, detail1, detail2] = await Promise.all([
-            this.gitService.getDiffBetween(this.repoRoot, sha1, sha2),
+            this.gitService.getDiffBetween(this.repoRoot, sha1, sha2, this.initialState.comparePath),
             this.gitService.getCommitDetail(this.repoRoot, sha1),
             this.gitService.getCommitDetail(this.repoRoot, sha2),
         ]);

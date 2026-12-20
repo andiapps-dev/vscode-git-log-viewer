@@ -75,8 +75,9 @@ export class GitLogPanel {
         sha1: string,
         sha2: string,
         gitService: GitService,
+        comparePath?: string,
     ): void {
-        const key = `compare:${sha1}:${sha2}`;
+        const key = `compare:${sha1}:${sha2}:${comparePath ?? ''}`;
         const existing = openPanels.get(key);
         if (existing) {
             existing.panel.reveal();
@@ -85,7 +86,7 @@ export class GitLogPanel {
         const short1 = sha1.substring(0, 8);
         const short2 = sha2.substring(0, 8);
         const title = `Compare: ${short1} ↔ ${short2}`;
-        const initState: InitialState = { mode: 'compare', sha1, sha2 };
+        const initState: InitialState = { mode: 'compare', sha1, sha2, comparePath };
         const panel = new GitLogPanel(extensionUri, gitService, title, initState, key);
         panel.repoRoot = repoRoot;
         openPanels.set(key, panel);
@@ -209,8 +210,8 @@ export class GitLogPanel {
                 {
                     createBlamePanel: (sha, filePath) =>
                         GitLogPanel.createBlamePanel(this.extensionUri, this.repoRoot, sha, filePath, this.gitService),
-                    createComparePanel: (sha1, sha2) =>
-                        GitLogPanel.createComparePanel(this.extensionUri, this.repoRoot, sha1, sha2, this.gitService),
+                    createComparePanel: (sha1, sha2, comparePath) =>
+                        GitLogPanel.createComparePanel(this.extensionUri, this.repoRoot, sha1, sha2, this.gitService, comparePath),
                     createFileLogPanel: filePath =>
                         GitLogPanel.createFileLogPanel(this.extensionUri, this.repoRoot, filePath, this.gitService),
                 },

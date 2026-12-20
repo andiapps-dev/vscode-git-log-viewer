@@ -447,6 +447,15 @@ describe('getDiffBetween', () => {
         expect(statuses.size).toBeGreaterThan(0);
     });
 
+    it('restricts the diff to the given pathspec', async () => {
+        const sha1 = repo.commits['foundation-0'];
+        const sha2 = repo.commits['dev-5'] || repo.commits['dev-0'];
+        const all = await git.getDiffBetween(repo.repoRoot, sha1, sha2);
+        const scoped = await git.getDiffBetween(repo.repoRoot, sha1, sha2, 'src/components');
+        expect(scoped.every(f => f.path.startsWith('src/components/'))).toBe(true);
+        expect(scoped.length).toBeLessThanOrEqual(all.length);
+    });
+
     it('diff between same commit returns empty', async () => {
         const sha = repo.commits['foundation-0'];
         const files = await git.getDiffBetween(repo.repoRoot, sha, sha);

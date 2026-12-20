@@ -37,6 +37,8 @@ export interface InitialState {
     isFile?: boolean;
     sha1?: string;
     sha2?: string;
+    /** Repo-relative path the compare is scoped to (compare mode only). */
+    comparePath?: string;
     blameSha?: string;
     blameFilePath?: string;
     lineStart?: number;

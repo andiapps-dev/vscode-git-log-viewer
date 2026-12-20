@@ -326,7 +326,16 @@ describe('compareRevisions', () => {
         await handler.handle({ type: 'compareRevisions', sha1: 'aaa', sha2: 'bbb' });
 
         const create = (panelCreator.createComparePanel as ReturnType<typeof vi.fn>);
-        expect(create).toHaveBeenCalledWith('aaa', 'bbb');
+        expect(create).toHaveBeenCalledWith('aaa', 'bbb', undefined);
+    });
+
+    it('scopes the compare panel to the folder being logged', async () => {
+        const targetPath = repo.repoRoot + '/src/components';
+        const { handler, panelCreator } = createHandler({ mode: 'log', isFile: false, targetPath });
+        await handler.handle({ type: 'compareRevisions', sha1: 'aaa', sha2: 'bbb' });
+
+        const create = (panelCreator.createComparePanel as ReturnType<typeof vi.fn>);
+        expect(create).toHaveBeenCalledWith('aaa', 'bbb', 'src/components');
     });
 
     it('opens diff directly for file log mode', async () => {

@@ -284,10 +284,11 @@ export class GitService {
         }
     }
 
-    async getDiffBetween(repoRoot: string, sha1: string, sha2: string): Promise<FileChange[]> {
+    async getDiffBetween(repoRoot: string, sha1: string, sha2: string, pathspec?: string): Promise<FileChange[]> {
+        const tail = pathspec ? ['--', pathspec] : ['--'];
         const [statusOut, numstatOut] = await Promise.all([
-            exec(['diff', '--name-status', sha1, sha2, '--'], repoRoot),
-            exec(['diff', '--numstat', sha1, sha2, '--'], repoRoot),
+            exec(['diff', '--name-status', sha1, sha2, ...tail], repoRoot),
+            exec(['diff', '--numstat', sha1, sha2, ...tail], repoRoot),
         ]);
         return parseStatusAndNumstat(statusOut, numstatOut);
     }

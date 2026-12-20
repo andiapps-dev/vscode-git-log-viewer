@@ -44,7 +44,7 @@ specific branches (multi-select) instead of just the checked-out branch, or choo
 - **Blame and Compare panels** — vertical dividers are also draggable
 
 ### Compare Revisions
-Ctrl+click two commits in the log view, then right-click and select **Compare Selected Revisions** to see all files changed between those commits. Each commit's details are shown side-by-side at the top for context.
+Ctrl+click two commits in the log view, then right-click and select **Compare Selected Revisions** to see the files changed between those commits. From a folder's log, the list is limited to files under that folder. Each commit's details are shown side-by-side at the top for context.
 
 When viewing a single file's log, comparing two revisions opens a direct diff of that file between the two commits.
 

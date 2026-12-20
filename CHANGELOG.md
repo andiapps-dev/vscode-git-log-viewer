@@ -5,6 +5,16 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project uses [Semantic Versioning](https://semver.org/) — tags look
 like `v0.5.0`, and each one gets its own section below.
 
+## [Unreleased]
+
+### Fixed
+
+- **Compare Selected Revisions ignored the folder** — comparing two commits
+  from a folder's log listed every file changed anywhere in the repository.
+  The compare view (including an F5 refresh) is now limited to the folder
+  the log was opened on. Comparing from the full repository log still shows
+  everything.
+
 ## [0.5.4] - 2026-10-27
 
 ### Changed
