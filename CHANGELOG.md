@@ -18,7 +18,7 @@ like `v0.5.0`, and each one gets its own section below.
 ### Changed
 
 - Updated dependencies: `vitest` and `@vitest/coverage-v8` to 5.1.2,
-  `@vscode/vsce` to 4.1.0, and `@types/node` to 26.6.12.
+  `@vscode/vsce` to 4.1.0, `jsdom` to 31.3.0, and `@types/node` to 26.6.12.
 - The `.vsix` no longer includes repository files (CI workflows, security
   policy, test configuration).
 
