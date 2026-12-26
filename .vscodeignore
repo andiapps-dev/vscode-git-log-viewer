@@ -3,6 +3,7 @@ src/**
 webview/**
 node_modules/**
 demo/**
+site/**
 coverage/**
 tsconfig.json
 tsconfig.webview.json
