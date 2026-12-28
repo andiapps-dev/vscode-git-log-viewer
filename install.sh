@@ -14,31 +14,7 @@ sudo docker run --rm -v "$SCRIPT_DIR:/workspace" -w /workspace node:22-slim sh -
     cp package.json package.json.bak
     cp package-lock.json package-lock.json.bak
 
-    node -e "
-      const pkg = JSON.parse(require(\"fs\").readFileSync(\"package.json\",\"utf8\"));
-      pkg.name = \"git-log-viewer-dev\";
-      pkg.displayName = \"Git Log Viewer (Dev)\";
-      // Prefix match (not a hardcoded gitLogViewer.showLog string) so any
-      // future gitLogViewer.* command is renamed automatically instead of
-      // silently colliding with the real extension when both are installed
-      // side by side - this is what broke for gitLogViewer.showLineHistory.
-      const rename = (id) => id.startsWith(\"gitLogViewer.\") ? id.replace(/^gitLogViewer\\./, \"gitLogViewerDev.\") : id;
-      for (const cmd of pkg.contributes.commands) {
-        if (cmd.command.startsWith(\"gitLogViewer.\")) {
-          cmd.command = rename(cmd.command);
-          cmd.title = cmd.title + \" (Dev)\";
-        }
-      }
-      for (const entries of Object.values(pkg.contributes.menus)) {
-        for (const entry of entries) {
-          entry.command = rename(entry.command);
-        }
-      }
-      for (const kb of pkg.contributes.keybindings) {
-        kb.command = rename(kb.command);
-      }
-      require(\"fs\").writeFileSync(\"package.json\", JSON.stringify(pkg, null, 2));
-    "
+    node scripts/make-dev-manifest.js
 
     npm install 2>&1 \
     && npm run build 2>&1 \

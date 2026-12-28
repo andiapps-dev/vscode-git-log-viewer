@@ -32,13 +32,7 @@ export function statusLabel(s: string): string {
     }
 }
 
-export function escapeHtml(text: string): string {
-    return text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-}
+export { escapeHtml } from '../src/escapeHtml';
 
 export function formatDate(isoDate: string): string {
     try {

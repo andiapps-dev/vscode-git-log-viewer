@@ -1,4 +1,6 @@
 import { execFile } from 'child_process';
+import { promises as fsp } from 'fs';
+import * as nodePath from 'path';
 import { Commit, CommitDetail, FileChange, BlameLineData } from './types';
 
 const RECORD_SEP = '\x1e';
@@ -6,7 +8,7 @@ const MAX_BUFFER = 10 * 1024 * 1024;
 
 function exec(args: string[], cwd: string): Promise<string> {
     return new Promise((resolve, reject) => {
-        execFile('git', args, { cwd, maxBuffer: MAX_BUFFER }, (err, stdout, stderr) => {
+        execFile('git', ['--literal-pathspecs', ...args], { cwd, maxBuffer: MAX_BUFFER }, (err, stdout, stderr) => {
             if (err) {
                 reject(new Error(stderr || err.message));
             } else {
@@ -16,44 +18,63 @@ function exec(args: string[], cwd: string): Promise<string> {
     });
 }
 
+// Parses `git diff[-tree] --name-status -z` alongside the matching
+// `--numstat -z`. Always -z: without it git C-quotes non-ASCII paths
+// ("caf\303\251.txt") and abbreviates renames ("src/{ => sub}/b.txt"),
+// neither of which is a path that can be opened.
 export function parseStatusAndNumstat(statusOut: string, numstatOut: string): FileChange[] {
+    // status\0path\0, or for a rename/copy: status\0old\0new\0
     const statusMap = new Map<string, { status: string; oldPath?: string }>();
-    for (const line of statusOut.trim().split('\n')) {
-        if (!line) continue;
-        const parts = line.split('\t');
-        const statusCode = parts[0];
-        if (statusCode.startsWith('R') || statusCode.startsWith('C')) {
-            statusMap.set(parts[2], { status: statusCode[0], oldPath: parts[1] });
+    const statusFields = statusOut.split('\0');
+    for (let i = 0; i < statusFields.length && statusFields[i];) {
+        const code = statusFields[i++];
+        if (code.startsWith('R') || code.startsWith('C')) {
+            const oldPath = statusFields[i++];
+            statusMap.set(statusFields[i++], { status: code[0], oldPath });
         } else {
-            statusMap.set(parts[1], { status: statusCode });
+            statusMap.set(statusFields[i++], { status: code });
         }
     }
 
+    // add\tdel\tpath\0, or for a rename/copy: add\tdel\t\0old\0new\0
     const files: FileChange[] = [];
-    for (const line of numstatOut.trim().split('\n')) {
-        if (!line) continue;
-        const parts = line.split('\t');
-        const additions = parts[0] === '-' ? 0 : parseInt(parts[0], 10);
-        const deletions = parts[1] === '-' ? 0 : parseInt(parts[1], 10);
-        let filePath = parts.length === 3 ? parts[2] : parts[3];
-
-        // Handle rename {old => new} format in numstat
-        const renameMatch = filePath.match(/^(.*)\{(.+) => (.+)\}(.*)$/);
-        if (renameMatch) {
-            const [, prefix, , newName, suffix] = renameMatch;
-            filePath = prefix + newName + suffix;
+    const numstatFields = numstatOut.split('\0');
+    for (let i = 0; i < numstatFields.length && numstatFields[i];) {
+        const [added, deleted, ...rest] = numstatFields[i++].split('\t');
+        // A path may itself contain a tab, so rejoin whatever's left.
+        let filePath = rest.join('\t');
+        if (!filePath) {
+            i++; // old path - already recorded from the status output
+            filePath = numstatFields[i++];
         }
-
         const info = statusMap.get(filePath) || { status: 'M' };
         files.push({
             path: filePath,
             oldPath: info.oldPath,
             status: info.status,
-            additions,
-            deletions,
+            additions: added === '-' ? 0 : parseInt(added, 10),
+            deletions: deleted === '-' ? 0 : parseInt(deleted, 10),
         });
     }
     return files;
+}
+
+// Line count for an untracked file's "+N" column. Binary or very large
+// files report 0 (git's numstat shows "-" for binary too) rather than
+// reading them whole.
+async function countTextLines(file: string): Promise<number> {
+    try {
+        const st = await fsp.stat(file);
+        if (!st.isFile() || st.size > 2 * 1024 * 1024) return 0;
+        const buf = await fsp.readFile(file);
+        if (buf.includes(0)) return 0;
+        if (buf.length === 0) return 0;
+        let n = 0;
+        for (const b of buf) if (b === 10) n++;
+        return buf[buf.length - 1] === 10 ? n : n + 1;
+    } catch {
+        return 0;
+    }
 }
 
 export function parseLogOutput(out: string): Commit[] {
@@ -145,17 +166,10 @@ export class GitService {
         return out.trim();
     }
 
-    async resolveRef(repoRoot: string, ref: string): Promise<string> {
-        const out = await exec(['rev-parse', '--short', ref], repoRoot);
-        return out.trim();
-    }
-
-    async getPreviousFileCommit(repoRoot: string, sha: string, filePath: string): Promise<string | null> {
-        const format = '%H';
-        const args = ['log', `--format=${format}`, '-2', sha, '--', filePath];
-        const out = await exec(args, repoRoot);
-        const hashes = out.trim().split('\n').filter(Boolean);
-        return hashes.length >= 2 ? hashes[1] : null;
+    // The commit's first parent, or null for a root commit.
+    async getFirstParent(repoRoot: string, sha: string): Promise<string | null> {
+        const out = await exec(['rev-parse', `${sha}^@`], repoRoot);
+        return out.split('\n')[0] || null;
     }
 
     async getLog(repoRoot: string, targetPath: string, skip: number, count: number, after?: string, before?: string, followRenames = false, branches?: 'all' | string[]): Promise<Commit[]> {
@@ -179,12 +193,13 @@ export class GitService {
         }
         if (branches === 'all') {
             args.push('--all');
-        } else if (Array.isArray(branches) && branches.length > 0) {
-            args.push(...branches);
         }
         if (useFollow) args.push('--follow');
         if (after) args.push(`--since=${after}`);
         if (before) args.push(`--until=${before}`);
+        // Names come from the webview; one starting with '-' must stay a name.
+        args.push('--end-of-options');
+        if (Array.isArray(branches)) args.push(...branches);
         args.push('--', targetPath);
         const out = await exec(args, repoRoot);
         const commits = parseLogOutput(out);
@@ -249,8 +264,8 @@ export class GitService {
 
         if (parents.length <= 1) {
             const [statusOut, numstatOut] = await Promise.all([
-                exec(['diff-tree', '--root', '--no-commit-id', '-r', '-M', '--name-status', sha], repoRoot),
-                exec(['diff-tree', '--root', '--no-commit-id', '-r', '-M', '--numstat', sha], repoRoot),
+                exec(['diff-tree', '--root', '--no-commit-id', '-r', '-M', '--name-status', '-z', sha], repoRoot),
+                exec(['diff-tree', '--root', '--no-commit-id', '-r', '-M', '--numstat', '-z', sha], repoRoot),
             ]);
             return parseStatusAndNumstat(statusOut, numstatOut);
         }
@@ -259,13 +274,14 @@ export class GitService {
         for (let i = 0; i < parents.length; i++) {
             const parent = parents[i];
             const [statusOut, numstatOut] = await Promise.all([
-                exec(['diff-tree', '--no-commit-id', '-r', '-M', '--name-status', parent, sha], repoRoot),
-                exec(['diff-tree', '--no-commit-id', '-r', '-M', '--numstat', parent, sha], repoRoot),
+                exec(['diff-tree', '--no-commit-id', '-r', '-M', '--name-status', '-z', parent, sha], repoRoot),
+                exec(['diff-tree', '--no-commit-id', '-r', '-M', '--numstat', '-z', parent, sha], repoRoot),
             ]);
             const files = parseStatusAndNumstat(statusOut, numstatOut);
             const shortParent = parent.substring(0, 8);
             for (const f of files) {
                 f.parentGroup = `Diff with parent ${i + 1}: ${shortParent}`;
+                f.parentSha = parent;
                 allFiles.push(f);
             }
         }
@@ -274,7 +290,7 @@ export class GitService {
 
     async getFileAtRevision(repoRoot: string, sha: string, filePath: string): Promise<string> {
         try {
-            return await exec(['show', `${sha}:${filePath}`], repoRoot);
+            return await exec(['show', '--end-of-options', `${sha}:${filePath}`], repoRoot);
         } catch (e: unknown) {
             const msg = e instanceof Error ? e.message : String(e);
             if (msg.includes('does not exist') || msg.includes('bad revision') || msg.includes('not in')) {
@@ -287,10 +303,109 @@ export class GitService {
     async getDiffBetween(repoRoot: string, sha1: string, sha2: string, pathspec?: string): Promise<FileChange[]> {
         const tail = pathspec ? ['--', pathspec] : ['--'];
         const [statusOut, numstatOut] = await Promise.all([
-            exec(['diff', '--name-status', sha1, sha2, ...tail], repoRoot),
-            exec(['diff', '--numstat', sha1, sha2, ...tail], repoRoot),
+            exec(['diff', '--name-status', '-z', sha1, sha2, ...tail], repoRoot),
+            exec(['diff', '--numstat', '-z', sha1, sha2, ...tail], repoRoot),
         ]);
         return parseStatusAndNumstat(statusOut, numstatOut);
+    }
+
+    // Turns a branch/tag/sha the user picked into the commit to diff
+    // against. With useMergeBase, that's where HEAD branched off the ref
+    // (`git diff main...` semantics), so commits that landed on the ref
+    // after branching don't show up as if they were reverted in the
+    // working tree. Unrelated histories have no merge-base - fall back to
+    // the ref itself rather than failing.
+    async resolveCompareBase(repoRoot: string, ref: string, useMergeBase: boolean): Promise<string> {
+        const refSha = (await exec(['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`], repoRoot)).trim();
+        if (!useMergeBase) return refSha;
+        try {
+            const base = (await exec(['merge-base', refSha, 'HEAD'], repoRoot)).trim();
+            return base || refSha;
+        } catch {
+            return refSha;
+        }
+    }
+
+    // The ref a branch is normally compared against: whatever the remote's
+    // HEAD points at (origin/main), else a conventionally named local or
+    // remote branch. Null when none of those exist.
+    async getDefaultBranch(repoRoot: string): Promise<string | null> {
+        try {
+            const out = (await exec(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], repoRoot)).trim();
+            if (out) return out;
+        } catch { /* no origin/HEAD set */ }
+        for (const candidate of ['main', 'master', 'develop', 'trunk', 'origin/main', 'origin/master']) {
+            try {
+                await exec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${candidate}^{commit}`], repoRoot);
+                return candidate;
+            } catch { /* try next */ }
+        }
+        return null;
+    }
+
+    // Nearest tag reachable from HEAD ("what changed since the last
+    // release"); null when the history has no tags.
+    async getLatestTag(repoRoot: string): Promise<string | null> {
+        try {
+            const out = (await exec(['describe', '--tags', '--abbrev=0'], repoRoot)).trim();
+            return out || null;
+        } catch {
+            return null;
+        }
+    }
+
+    // 'blob', 'tree', ... for `relPath` as of `sha`; null if it isn't there.
+    // Tells a deleted file from a deleted folder, which disk no longer can.
+    async getObjectType(repoRoot: string, sha: string, relPath: string): Promise<string | null> {
+        try {
+            const spec = `${sha}:${relPath.split('\\').join('/')}`;
+            return (await exec(['cat-file', '-t', spec], repoRoot)).trim();
+        } catch {
+            return null;
+        }
+    }
+
+    // The checked-out branch's name, or null when HEAD is detached.
+    async getCurrentBranch(repoRoot: string): Promise<string | null> {
+        try {
+            const out = (await exec(['symbolic-ref', '--short', '--quiet', 'HEAD'], repoRoot)).trim();
+            return out || null;
+        } catch {
+            return null;
+        }
+    }
+
+    async listTags(repoRoot: string): Promise<string[]> {
+        const out = await exec(['for-each-ref', '--format=%(refname:short)', '--sort=-creatordate', 'refs/tags'], repoRoot);
+        return out.trim().split('\n').filter(Boolean);
+    }
+
+    // Files that differ between `baseSha` and the working tree, i.e. what
+    // `git diff <sha>` reports (staged + unstaged edits to tracked files),
+    // plus untracked-but-not-ignored files, which `git diff` never lists
+    // but which are obviously part of "what my working copy changes".
+    // Renames are deliberately not detected: the working-tree diff opener
+    // only knows one path per row, so a rename shown as D + A diffs
+    // correctly where a single R row would diff against the wrong left side.
+    async getDiffAgainstWorkingTree(repoRoot: string, baseSha: string, pathspec?: string): Promise<FileChange[]> {
+        const tail = pathspec ? ['--', pathspec] : ['--'];
+        const [statusOut, numstatOut, untrackedOut] = await Promise.all([
+            exec(['diff', '--no-renames', '--name-status', '-z', baseSha, ...tail], repoRoot),
+            exec(['diff', '--no-renames', '--numstat', '-z', baseSha, ...tail], repoRoot),
+            exec(['ls-files', '--others', '--exclude-standard', '-z', ...tail], repoRoot),
+        ]);
+        const files = parseStatusAndNumstat(statusOut, numstatOut);
+        const seen = new Set(files.map(f => f.path));
+        for (const rel of untrackedOut.split('\0').filter(Boolean)) {
+            if (seen.has(rel)) continue;
+            files.push({
+                path: rel,
+                status: 'A',
+                additions: await countTextLines(nodePath.join(repoRoot, rel)),
+                deletions: 0,
+            });
+        }
+        return files;
     }
 
     async blameRaw(repoRoot: string, sha: string, filePath: string): Promise<string> {

@@ -4,6 +4,7 @@ webview/**
 node_modules/**
 demo/**
 site/**
+images/*.svg
 coverage/**
 tsconfig.json
 tsconfig.webview.json
@@ -18,3 +19,4 @@ test.sh
 *.vsix
 *.bak
 package-lock.json
+scripts/**

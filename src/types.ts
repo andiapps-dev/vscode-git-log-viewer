@@ -27,6 +27,8 @@ export interface FileChange {
     additions: number;
     deletions: number;
     parentGroup?: string;
+    /** Merge commits only: the parent this entry is a diff against. */
+    parentSha?: string;
 }
 
 export type WebviewMode = 'log' | 'compare' | 'blame';
@@ -39,6 +41,14 @@ export interface InitialState {
     sha2?: string;
     /** Repo-relative path the compare is scoped to (compare mode only). */
     comparePath?: string;
+    /** Compare mode: sha1 against the working tree instead of against sha2. */
+    workingTree?: boolean;
+    /** Compare mode + workingTree: the branch/tag name the user picked, for display. */
+    refLabel?: string;
+    /** Compare mode + workingTree: refLabel is the checked-out branch. */
+    currentBranch?: boolean;
+    /** Compare mode + workingTree: sha1 is the merge-base of refLabel and HEAD. */
+    mergeBase?: boolean;
     blameSha?: string;
     blameFilePath?: string;
     lineStart?: number;
@@ -65,6 +75,8 @@ export interface RequestCommitsMessage {
     after?: string;
     before?: string;
     branches?: 'all' | string[];
+    /** Echoed in the reply, so one for a superseded request can be dropped. */
+    requestId?: number;
 }
 
 export interface RequestBranchesMessage {
@@ -84,10 +96,11 @@ export interface RequestCommitDetailsMessage {
 export interface CompareWithPreviousMessage {
     type: 'compareWithPrevious';
     sha: string;
-    previousSha?: string;
+    parentSha?: string;
     filePath: string;
     oldPath?: string;
-    status: string;
+    /** Absent when the file list isn't the commit's own, as in a compare. */
+    status?: string;
 }
 
 export interface CompareWithWorkingTreeMessage {
@@ -127,6 +140,26 @@ export interface CompareFileMessage {
     status: string;
 }
 
+export interface CompareCommitWithWorkingTreeMessage {
+    type: 'compareCommitWithWorkingTree';
+    sha: string;
+}
+
+export interface CompareBranchWithWorkingTreeMessage {
+    type: 'compareBranchWithWorkingTree';
+    ref: string;
+}
+
+export interface CopyCommitMessageMessage {
+    type: 'copyCommitMessage';
+    sha: string;
+}
+
+export interface OpenFileMessage {
+    type: 'openFile';
+    filePath: string;
+}
+
 export interface ShowFileLogMessage {
     type: 'showFileLog';
     filePath: string;
@@ -152,6 +185,7 @@ export interface CommitsLoadedMessage {
 export interface BranchesLoadedMessage {
     type: 'branchesLoaded';
     branches: string[];
+    tags: string[];
 }
 
 export interface CommitRefsLoadedMessage {
@@ -171,7 +205,8 @@ export interface CompareFilesLoadedMessage {
     type: 'compareFilesLoaded';
     files: FileChange[];
     detail1: CommitDetail;
-    detail2: CommitDetail;
+    /** Absent when comparing against the working tree. */
+    detail2?: CommitDetail;
 }
 
 export interface BlameDataLoadedMessage {
@@ -183,6 +218,8 @@ export interface BlameDataLoadedMessage {
 export interface ErrorMessage {
     type: 'error';
     message: string;
+    /** The webview request that failed, when one did. */
+    request?: string;
 }
 
 export interface RefreshMessage {

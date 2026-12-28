@@ -5,6 +5,7 @@
   "version": "0.5.6",
   "license": "MIT",
   "publisher": "andiapps",
+  "icon": "images/icon.png",
   "repository": {
     "type": "git",
     "url": "https://github.com/andiapps-dev/vscode-git-log-viewer"
@@ -30,6 +31,21 @@
         "icon": "$(git-commit)"
       },
       {
+        "command": "gitLogViewer.compareWithDefaultBranch",
+        "title": "Compare with Default Branch",
+        "category": "Git Log Viewer"
+      },
+      {
+        "command": "gitLogViewer.compareWithLatestTag",
+        "title": "Compare with Latest Tag",
+        "category": "Git Log Viewer"
+      },
+      {
+        "command": "gitLogViewer.compareWithBranch",
+        "title": "Compare with Branch or Tag…",
+        "category": "Git Log Viewer"
+      },
+      {
         "command": "gitLogViewer.showLineHistory",
         "title": "Show Line History",
         "icon": "$(history)"
@@ -51,19 +67,29 @@
       "explorer/context": [
         {
           "command": "gitLogViewer.showLog",
-          "group": "zzz_gitLogViewer",
+          "group": "zzz_gitLogViewer@1",
+          "when": "config.git.enabled && gitOpenRepositoryCount != 0"
+        },
+        {
+          "submenu": "gitLogViewer.compareMenu",
+          "group": "zzz_gitLogViewer@3",
           "when": "config.git.enabled && gitOpenRepositoryCount != 0"
         }
       ],
       "editor/context": [
         {
           "command": "gitLogViewer.showLog",
-          "group": "zzz_gitLogViewer",
+          "group": "zzz_gitLogViewer@1",
           "when": "config.git.enabled && gitOpenRepositoryCount != 0 && resourceScheme == file"
         },
         {
           "command": "gitLogViewer.showLineHistory",
-          "group": "zzz_gitLogViewer",
+          "group": "zzz_gitLogViewer@2",
+          "when": "config.git.enabled && gitOpenRepositoryCount != 0 && resourceScheme == file"
+        },
+        {
+          "submenu": "gitLogViewer.compareMenu",
+          "group": "zzz_gitLogViewer@3",
           "when": "config.git.enabled && gitOpenRepositoryCount != 0 && resourceScheme == file"
         }
       ],
@@ -79,19 +105,34 @@
           "command": "gitLogViewer.showLog",
           "group": "navigation",
           "when": "scmProvider == git"
+        },
+        {
+          "submenu": "gitLogViewer.compareMenu",
+          "group": "zzz_gitLogViewer",
+          "when": "scmProvider == git"
         }
       ],
       "scm/resourceState/context": [
         {
           "command": "gitLogViewer.showLog",
-          "group": "zzz_gitLogViewer",
+          "group": "zzz_gitLogViewer@1",
+          "when": "scmProvider == git"
+        },
+        {
+          "submenu": "gitLogViewer.compareMenu",
+          "group": "zzz_gitLogViewer@3",
           "when": "scmProvider == git"
         }
       ],
       "scm/resourceFolder/context": [
         {
           "command": "gitLogViewer.showLog",
-          "group": "zzz_gitLogViewer",
+          "group": "zzz_gitLogViewer@1",
+          "when": "scmProvider == git"
+        },
+        {
+          "submenu": "gitLogViewer.compareMenu",
+          "group": "zzz_gitLogViewer@3",
           "when": "scmProvider == git"
         }
       ],
@@ -111,6 +152,44 @@
         {
           "command": "gitLogViewer.showRepoLog",
           "when": "config.git.enabled && gitOpenRepositoryCount != 0"
+        },
+        {
+          "command": "gitLogViewer.compareWithBranch",
+          "when": "config.git.enabled && gitOpenRepositoryCount != 0"
+        },
+        {
+          "command": "gitLogViewer.compareWithDefaultBranch",
+          "when": "config.git.enabled && gitOpenRepositoryCount != 0"
+        },
+        {
+          "command": "gitLogViewer.compareWithLatestTag",
+          "when": "config.git.enabled && gitOpenRepositoryCount != 0"
+        }
+      ],
+      "scm/sourceControl": [
+        {
+          "command": "gitLogViewer.showLog",
+          "group": "zzz_gitLogViewer@1",
+          "when": "scmProvider == git"
+        },
+        {
+          "submenu": "gitLogViewer.compareMenu",
+          "group": "zzz_gitLogViewer@3",
+          "when": "scmProvider == git"
+        }
+      ],
+      "gitLogViewer.compareMenu": [
+        {
+          "command": "gitLogViewer.compareWithDefaultBranch",
+          "group": "compare@1"
+        },
+        {
+          "command": "gitLogViewer.compareWithLatestTag",
+          "group": "compare@2"
+        },
+        {
+          "command": "gitLogViewer.compareWithBranch",
+          "group": "compare@3"
         }
       ]
     },
@@ -142,9 +221,20 @@
           "minimum": 10,
           "maximum": 1000,
           "description": "Number of commits to load per batch when scrolling the commit list."
+        },
+        "gitLogViewer.compareWithBranch.useMergeBase": {
+          "type": "boolean",
+          "default": true,
+          "description": "Compare with Branch: diff the working tree against the point where the current branch diverged from the chosen branch (git diff <branch>...), so only your own changes are listed. Turn off to compare against the chosen branch's current tip."
         }
       }
-    }
+    },
+    "submenus": [
+      {
+        "id": "gitLogViewer.compareMenu",
+        "label": "Git Compare"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run build",

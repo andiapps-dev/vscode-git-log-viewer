@@ -5,6 +5,46 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project uses [Semantic Versioning](https://semver.org/) — tags look
 like `v0.5.0`, and each one gets its own section below.
 
+## [Unreleased]
+
+### Added
+
+- **Git Compare** submenu in the Explorer, editor and Source Control
+  right-click menus, with three new commands: **Compare with Default Branch**,
+  **Compare with Latest Tag** and **Compare with Branch or Tag…**. Each shows how the chosen ref
+  differs from your working tree: a diff editor for a file, or a list of the
+  changed files under a folder, including uncommitted and untracked changes.
+  By default it compares from the merge-base so only your own changes show;
+  the new `gitLogViewer.compareWithBranch.useMergeBase` setting switches to
+  the branch tip. The compare commands are also in the Command Palette, for
+  the whole repository.
+- **Copy SHA** and **Copy Commit Message** on a commit, and **Open File** on a
+  changed file.
+- A compare with nothing to show now says "No differences" instead of
+  showing a blank table.
+- **Compare Branch with Working Tree** (branches and tags) and **Compare Commit
+  with Working Tree** in the commit list's right-click menu.
+- An extension icon, shown in the Extensions view and on the Marketplace
+  listing.
+
+### Changed
+
+- "Compare Selected Revisions" is **Compare Selected Commits**.
+
+### Fixed
+
+- Right-clicking a commit selects it before the menu opens.
+- **Compare with Previous** compares against the commit's parent.
+- **Compare Selected Commits** keeps older and newer in order when the list is
+  sorted by a column.
+- Renamed files and names with non-ASCII characters or brackets are listed and
+  opened correctly.
+- Changing a filter or branch while commits are loading shows only the new
+  results.
+- Errors are shown in the compare and blame views, and a failed load can be
+  retried by scrolling.
+- **Show Git Log** works on a file deleted from the working tree.
+
 ## [0.5.6] - 2026-12-20
 
 ### Security

@@ -1,43 +1,52 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import { GitLogPanel } from './gitLogPanel';
+import * as fs from 'fs';
+import { GitLogPanel, useMergeBaseSetting } from './gitLogPanel';
 import { DiffDocProvider } from './diffDocProvider';
 import { GitService } from './gitService';
+import { commonDirectory, nearestExistingDir } from './utils';
 
 type CommandArg = vscode.Uri | { resourceUri?: vscode.Uri } | { rootUri?: vscode.Uri };
 
-// install.sh renames every "gitLogViewer.*" id in package.json's
-// contributes.commands/menus/keybindings to "gitLogViewerDev.*" (plus a
-// " (Dev)" title suffix) when building a local side-loadable copy, so it
-// can be installed alongside the real Marketplace extension without
-// command-id collisions - but it can only rewrite the manifest, not this
-// file, so whatever a keybinding or menu item ends up calling in a dev
-// build still has to actually be registered here under that exact
-// "gitLogViewerDev.*" id. Registering through this helper instead of two
-// separate vscode.commands.registerCommand calls makes that automatic for
-// every command, current and future, rather than something each one has
-// to separately remember - this already silently broke once before for
-// showLineHistory (see install.sh's own comment on its rename function),
-// and again for refresh/showRepoLog when they were added without it.
-function registerDualCommand(
-    context: vscode.ExtensionContext,
-    suffix: string,
-    handler: (...args: never[]) => unknown,
-): void {
-    context.subscriptions.push(
-        vscode.commands.registerCommand(`gitLogViewer.${suffix}`, handler),
-        vscode.commands.registerCommand(`gitLogViewerDev.${suffix}`, handler),
-    );
-}
-
 export function activate(context: vscode.ExtensionContext) {
+    // install.sh side-loads a dev copy under another name, with its own ids in
+    // the manifest (scripts/make-dev-manifest.js). It can't rewrite this code,
+    // so work out which copy is running: each must register only its own ids.
+    const isDev = context.extension.packageJSON.name === 'git-log-viewer-dev';
+    const prefix = isDev ? 'gitLogViewerLocal' : 'gitLogViewer';
+    if (isDev) {
+        DiffDocProvider.scheme = 'git-log-viewer-local';
+        GitLogPanel.viewType = 'gitLogViewerLocal';
+    }
+    const register = (suffix: string, handler: (...args: never[]) => unknown) => {
+        context.subscriptions.push(vscode.commands.registerCommand(`${prefix}.${suffix}`, handler));
+    };
+
     const gitService = new GitService();
     const diffProvider = new DiffDocProvider(gitService);
 
-    const handler = (arg?: CommandArg) => {
-        const target = (arg instanceof vscode.Uri ? arg : (arg as { resourceUri?: vscode.Uri })?.resourceUri)
-            || (arg as { rootUri?: vscode.Uri })?.rootUri
-            || vscode.window.activeTextEditor?.document.uri;
+    // What a menu click was aimed at. Explorer and editor menus pass a Uri
+    // (Explorer adds the whole selection as a second argument, ignored here);
+    // Source Control passes resource states or the repository itself. The
+    // Source Control folder menu passes one resource state per changed file
+    // inside the folder rather than the folder, so several of them resolve to
+    // the directory they share.
+    const clickedUri = (args: (CommandArg | undefined)[]): vscode.Uri | undefined => {
+        const [first] = args;
+        if (first instanceof vscode.Uri) {
+            return first;
+        }
+        const resources = args
+            .map(a => (a as { resourceUri?: vscode.Uri } | undefined)?.resourceUri)
+            .filter((u): u is vscode.Uri => !!u);
+        if (resources.length > 1) {
+            return vscode.Uri.file(commonDirectory(resources.map(u => u.fsPath)));
+        }
+        return resources[0] ?? (first as { rootUri?: vscode.Uri } | undefined)?.rootUri;
+    };
+
+    const handler = (...args: CommandArg[]) => {
+        const target = clickedUri(args) || vscode.window.activeTextEditor?.document.uri;
         if (!target) {
             return;
         }
@@ -47,6 +56,111 @@ export function activate(context: vscode.ExtensionContext) {
             gitService,
         );
     };
+
+    // Root of the repository for a command run from the Command Palette, with
+    // nothing clicked. Asks only when there's more than one workspace folder.
+    const paletteRepoRoot = async (): Promise<vscode.Uri | undefined> => {
+        const folders = vscode.workspace.workspaceFolders;
+        const folder = folders && folders.length > 1
+            ? await vscode.window.showWorkspaceFolderPick()
+            : folders?.[0];
+        if (folders?.length && !folder) {
+            return undefined;
+        }
+        const start = folder?.uri.fsPath
+            ?? (vscode.window.activeTextEditor && path.dirname(vscode.window.activeTextEditor.document.uri.fsPath));
+        return start ? vscode.Uri.file(await gitService.getRepoRoot(start)) : undefined;
+    };
+
+    // Explorer/editor "Git Log > Compare with ..." commands: resolve a ref
+    // (a fixed shortcut or the user's quick-pick choice), then diff it
+    // against the working tree - scoped to the clicked folder (a compare
+    // panel) or file (a plain diff editor).
+    type RefPicker = (repoRoot: string, target: vscode.Uri) => Promise<string | undefined>;
+    const makeCompareHandler = (pickRef: RefPicker) => async (...args: CommandArg[]) => {
+        try {
+            const target = args.length ? clickedUri(args) : await paletteRepoRoot();
+            if (!target || target.scheme !== 'file') {
+                return;
+            }
+            // A path that's gone from disk is one the user deleted (the
+            // usual way to get here is right-clicking it in Source Control).
+            const exists = fs.existsSync(target.fsPath);
+            let isFile = exists && fs.statSync(target.fsPath).isFile();
+            const repoRoot = await gitService.getRepoRoot(nearestExistingDir(target.fsPath));
+            const ref = await pickRef(repoRoot, target);
+            if (!ref) {
+                return;
+            }
+            const relative = path.relative(repoRoot, target.fsPath);
+
+            const useMergeBase = useMergeBaseSetting();
+            const baseSha = await gitService.resolveCompareBase(repoRoot, ref, useMergeBase);
+            if (!exists) {
+                isFile = await gitService.getObjectType(repoRoot, baseSha, relative) !== 'tree';
+            }
+
+            if (isFile) {
+                const leftUri = DiffDocProvider.encodeUri(repoRoot, baseSha, relative);
+                const rightUri = exists ? target : vscode.Uri.parse(`${DiffDocProvider.scheme}:empty`);
+                const suffix = useMergeBase ? ' (merge-base)' : '';
+                await vscode.commands.executeCommand(
+                    'vscode.diff', leftUri, rightUri,
+                    `${path.basename(target.fsPath)} (${ref}${suffix} ↔ Working Tree)`,
+                );
+                return;
+            }
+            await GitLogPanel.compareRefWithWorkingTree(
+                context.extensionUri, repoRoot, ref, gitService, relative || undefined,
+            );
+        } catch (e: unknown) {
+            const msg = e instanceof Error ? e.message : String(e);
+            vscode.window.showErrorMessage(`Git Log Viewer: ${msg}`);
+        }
+    };
+
+    const compareWithBranchHandler = makeCompareHandler(async (repoRoot, target) => {
+        const [branches, tags, current] = await Promise.all([
+            gitService.listBranches(repoRoot),
+            gitService.listTags(repoRoot),
+            gitService.getCurrentBranch(repoRoot),
+        ]);
+        const items: vscode.QuickPickItem[] = [
+            { label: 'Branches', kind: vscode.QuickPickItemKind.Separator },
+            // Comparing against the branch you're on can only ever show
+            // uncommitted work - say so before it's picked.
+            ...[...branches].sort((a, b) => Number(b === current) - Number(a === current)).map(b => ({
+                label: b,
+                iconPath: new vscode.ThemeIcon('git-branch'),
+                description: b === current ? 'current branch: uncommitted changes only' : undefined,
+            })),
+            ...(tags.length ? [{ label: 'Tags', kind: vscode.QuickPickItemKind.Separator } as vscode.QuickPickItem] : []),
+            ...tags.map(t => ({ label: t, iconPath: new vscode.ThemeIcon('tag') })),
+        ];
+        const pick = await vscode.window.showQuickPick(items, {
+            title: `Compare ${path.basename(target.fsPath)} with Working Tree`,
+            placeHolder: 'Select a branch or tag to compare against',
+        });
+        return pick?.label;
+    });
+
+    const compareWithDefaultBranchHandler = makeCompareHandler(async repoRoot => {
+        const ref = await gitService.getDefaultBranch(repoRoot);
+        if (!ref) {
+            vscode.window.showWarningMessage(
+                "Git Log Viewer: couldn't determine this repository's default branch (no origin/HEAD, and no main/master/develop/trunk). Use Compare with Branch or Tag… instead.",
+            );
+        }
+        return ref ?? undefined;
+    });
+
+    const compareWithLatestTagHandler = makeCompareHandler(async repoRoot => {
+        const tag = await gitService.getLatestTag(repoRoot);
+        if (!tag) {
+            vscode.window.showWarningMessage('Git Log Viewer: no tag is reachable from HEAD in this repository.');
+        }
+        return tag ?? undefined;
+    });
 
     // In a single-folder workspace (the common case), the repo root has no
     // right-clickable row in the Explorer at all - it's only shown as the
@@ -112,17 +226,20 @@ export function activate(context: vscode.ExtensionContext) {
     // duplicate the config.git.enabled/gitOpenRepositoryCount checks the
     // static menu contributions use.
     const repoLogStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
-    repoLogStatusBarItem.text = '$(git-commit) Git Log';
-    repoLogStatusBarItem.tooltip = 'Show Git Log for Repository Root';
-    repoLogStatusBarItem.command = 'gitLogViewer.showRepoLog';
+    repoLogStatusBarItem.text = isDev ? '$(git-commit) Git Log (Dev)' : '$(git-commit) Git Log';
+    repoLogStatusBarItem.tooltip = `Show Git Log for Repository Root${isDev ? ' (Dev)' : ''}`;
+    repoLogStatusBarItem.command = `${prefix}.showRepoLog`;
     if (vscode.workspace.workspaceFolders?.length) {
         repoLogStatusBarItem.show();
     }
 
-    registerDualCommand(context, 'showLog', handler);
-    registerDualCommand(context, 'showLineHistory', lineHistoryHandler);
-    registerDualCommand(context, 'refresh', () => GitLogPanel.refreshActivePanel());
-    registerDualCommand(context, 'showRepoLog', showRepoLogHandler);
+    register('showLog', handler);
+    register('compareWithBranch', compareWithBranchHandler);
+    register('compareWithDefaultBranch', compareWithDefaultBranchHandler);
+    register('compareWithLatestTag', compareWithLatestTagHandler);
+    register('showLineHistory', lineHistoryHandler);
+    register('refresh', () => GitLogPanel.refreshActivePanel());
+    register('showRepoLog', showRepoLogHandler);
 
     context.subscriptions.push(
         vscode.workspace.registerTextDocumentContentProvider(

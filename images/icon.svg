@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f2a44"/>
+      <stop offset="1" stop-color="#101626"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="48" fill="url(#bg)"/>
+  <!-- log rows -->
+  <g stroke="#c9d3ea" stroke-width="12" stroke-linecap="round">
+    <line x1="116" y1="62" x2="206" y2="62"/>
+    <line x1="116" y1="128" x2="186" y2="128" opacity=".75"/>
+    <line x1="116" y1="194" x2="200" y2="194" opacity=".55"/>
+  </g>
+  <!-- commit graph: main lane, plus a branch that forks and merges back -->
+  <g fill="none" stroke-width="12" stroke-linecap="round">
+    <path d="M60 62 V194" stroke="#4fa3ff"/>
+    <path d="M60 62 C 60 90, 92 94, 92 128" stroke="#ff9f43"/>
+    <path d="M92 128 C 92 162, 60 166, 60 194" stroke="#ff9f43"/>
+  </g>
+  <g fill="#101626" stroke-width="12">
+    <circle cx="60" cy="62" r="17" stroke="#4fa3ff"/>
+    <circle cx="92" cy="128" r="17" stroke="#ff9f43"/>
+    <circle cx="60" cy="194" r="17" stroke="#4fa3ff"/>
+  </g>
+</svg>

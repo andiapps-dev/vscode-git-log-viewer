@@ -228,3 +228,105 @@ describe('compare mode', () => {
         expect(api.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'compareWithWorkingTree' }));
     });
 });
+
+describe('compare mode against the working tree', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    it('renders a Working Tree pane when there is no detail2', async () => {
+        await loadWebview({ mode: 'compare', sha1: 'aaa111', workingTree: true, refLabel: 'main' });
+        sendFromExtension({
+            type: 'compareFilesLoaded',
+            detail1: detail({ shortHash: 'aaa111x' }),
+            files: [file({ path: 'a.ts' })],
+        });
+
+        expect(document.getElementById('compare-detail-1')?.textContent).toContain('aaa111x');
+        expect(document.getElementById('compare-detail-2')?.textContent).toContain('Working Tree');
+        expect(document.querySelectorAll('#files-tbody tr')).toHaveLength(1);
+    });
+
+    it('double-click still posts compareFile (the extension opens it against the working tree)', async () => {
+        const { api } = await loadWebview({ mode: 'compare', sha1: 'aaa111', workingTree: true });
+        sendFromExtension({ type: 'compareFilesLoaded', detail1: detail(), files: [file({ path: 'a.ts' })] });
+
+        api.postMessage.mockClear();
+        document.querySelector('#files-tbody tr')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'compareFile', filePath: 'a.ts' }));
+    });
+
+    it('hides the per-commit file menu items that need a second commit', async () => {
+        await loadWebview({ mode: 'compare', sha1: 'aaa111', workingTree: true });
+        sendFromExtension({ type: 'compareFilesLoaded', detail1: detail(), files: [file({ path: 'a.ts' })] });
+
+        rightClick(document.querySelector('#files-tbody tr')!);
+        for (const id of ['ctx-compare', 'ctx-compare-working', 'ctx-blame', 'ctx-view-file-contents']) {
+            expect(document.getElementById(id)?.style.display).toBe('none');
+        }
+        expect(document.getElementById('ctx-show-file-log')?.style.display).toBe('');
+    });
+});
+
+describe('compare mode: errors', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    it('replaces "Loading..." with the message', async () => {
+        await loadWebview({ mode: 'compare', sha1: 'aaa111', sha2: 'bbb222' });
+        sendFromExtension({ type: 'error', message: 'bad <revision>', request: 'requestCompareFiles' });
+
+        expect(document.getElementById('compare-detail-1')?.textContent).toBe('bad <revision>');
+        expect(document.getElementById('compare-detail-2')?.textContent).toBe('');
+    });
+});
+
+describe('blame mode: errors', () => {
+    it('shows the message in the commit info pane', async () => {
+        await loadWebview({ mode: 'blame', blameSha: 'aaa111', blameFilePath: 'a.ts' });
+        sendFromExtension({ type: 'error', message: 'no such path', request: 'requestBlameData' });
+
+        expect(document.getElementById('blame-commit-info')?.textContent).toBe('no such path');
+    });
+});
+
+describe('compare mode: empty result and Open File', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    it('says there are no differences, naming the ref', async () => {
+        await loadWebview({ mode: 'compare', sha1: 'aaa111', workingTree: true, refLabel: 'main' });
+        sendFromExtension({ type: 'compareFilesLoaded', detail1: detail(), files: [] });
+        expect(document.getElementById('files-tbody')?.textContent).toBe('No differences from main');
+    });
+
+    it('says there are no uncommitted changes when the ref is the current branch', async () => {
+        await loadWebview({ mode: 'compare', sha1: 'aaa111', workingTree: true, refLabel: 'master', currentBranch: true });
+        sendFromExtension({ type: 'compareFilesLoaded', detail1: detail(), files: [] });
+        expect(document.getElementById('files-tbody')?.textContent).toBe('No uncommitted changes');
+    });
+
+    it('says so for two identical commits too', async () => {
+        await loadWebview({ mode: 'compare', sha1: 'aaa111', sha2: 'bbb222' });
+        sendFromExtension({ type: 'compareFilesLoaded', detail1: detail(), detail2: detail(), files: [] });
+        expect(document.getElementById('files-tbody')?.textContent).toBe('No differences between these commits');
+    });
+
+    it('opens the working copy, but not for a deleted file', async () => {
+        const { api } = await loadWebview({ mode: 'compare', sha1: 'aaa111', workingTree: true });
+        sendFromExtension({
+            type: 'compareFilesLoaded',
+            detail1: detail(),
+            files: [file({ path: 'a.ts' }), file({ path: 'gone.ts', status: 'D' })],
+        });
+
+        rightClick(document.querySelector('#files-tbody tr[data-path="a.ts"]')!);
+        click(document.getElementById('ctx-open-file')!);
+        expect(api.postMessage).toHaveBeenCalledWith({ type: 'openFile', filePath: 'a.ts' });
+
+        rightClick(document.querySelector('#files-tbody tr[data-path="gone.ts"]')!);
+        expect(document.getElementById('ctx-open-file')?.style.display).toBe('none');
+    });
+});

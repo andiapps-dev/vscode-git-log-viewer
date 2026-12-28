@@ -3,22 +3,32 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { GitService } from './gitService';
 import { DiffDocProvider } from './diffDocProvider';
-import { safeJsonStringify } from './utils';
+import { safeJsonStringify, nearestExistingDir } from './utils';
+import { escapeHtml } from './escapeHtml';
+import { LOG_BODY, BLAME_BODY, compareBody } from './webviewHtml';
 import { MessageHandler } from './messageHandler';
 import { InitialState } from './types';
 
 const openPanels = new Map<string, GitLogPanel>();
+
+export function useMergeBaseSetting(): boolean {
+    return vscode.workspace.getConfiguration('gitLogViewer').get<boolean>('compareWithBranch.useMergeBase', true);
+}
 
 function getPageSize(): number {
     return vscode.workspace.getConfiguration('gitLogViewer').get<number>('pageSize', 100);
 }
 
 export class GitLogPanel {
+    // The dev copy overrides this (see extension.ts).
+    static viewType = 'gitLogViewer';
+
     private panel: vscode.WebviewPanel;
     private disposables: vscode.Disposable[] = [];
     private repoRoot: string = '';
     private initialState: InitialState;
     private ready: Promise<void> = Promise.resolve();
+    private disposed = false;
 
     private constructor(
         private extensionUri: vscode.Uri,
@@ -29,7 +39,7 @@ export class GitLogPanel {
     ) {
         this.initialState = initState;
         this.panel = vscode.window.createWebviewPanel(
-            'gitLogViewer',
+            GitLogPanel.viewType,
             panelTitle,
             vscode.ViewColumn.One,
             {
@@ -87,6 +97,50 @@ export class GitLogPanel {
         const short2 = sha2.substring(0, 8);
         const title = `Compare: ${short1} ↔ ${short2}`;
         const initState: InitialState = { mode: 'compare', sha1, sha2, comparePath };
+        const panel = new GitLogPanel(extensionUri, gitService, title, initState, key);
+        panel.repoRoot = repoRoot;
+        openPanels.set(key, panel);
+    }
+
+    // Resolve a branch/tag the user picked into the commit to diff against
+    // (honouring the merge-base setting) and open the working-tree compare
+    // panel for it. Throws if the ref doesn't resolve - callers surface it.
+    static async compareRefWithWorkingTree(
+        extensionUri: vscode.Uri,
+        repoRoot: string,
+        ref: string,
+        gitService: GitService,
+        comparePath?: string,
+    ): Promise<void> {
+        const useMergeBase = useMergeBaseSetting();
+        const baseSha = await gitService.resolveCompareBase(repoRoot, ref, useMergeBase);
+        GitLogPanel.createWorkingTreeComparePanel(
+            extensionUri, repoRoot, baseSha, ref, gitService, comparePath, useMergeBase,
+            ref === await gitService.getCurrentBranch(repoRoot),
+        );
+    }
+
+    static createWorkingTreeComparePanel(
+        extensionUri: vscode.Uri,
+        repoRoot: string,
+        baseSha: string,
+        label: string,
+        gitService: GitService,
+        comparePath?: string,
+        mergeBase = false,
+        currentBranch = false,
+    ): void {
+        const key = `compare-wt:${baseSha}:${comparePath ?? ''}:${label}:${mergeBase}:${currentBranch}`;
+        const existing = openPanels.get(key);
+        if (existing) {
+            existing.panel.reveal();
+            return;
+        }
+        const scope = comparePath ? ` (${path.basename(comparePath)})` : '';
+        const title = `Compare: ${label} ↔ Working Tree${scope}`;
+        const initState: InitialState = {
+            mode: 'compare', sha1: baseSha, workingTree: true, refLabel: label, mergeBase, comparePath, currentBranch,
+        };
         const panel = new GitLogPanel(extensionUri, gitService, title, initState, key);
         panel.repoRoot = repoRoot;
         openPanels.set(key, panel);
@@ -178,9 +232,7 @@ export class GitLogPanel {
 
     private async initRepoRoot(targetPath: string): Promise<void> {
         try {
-            const stat = fs.statSync(targetPath);
-            const dir = stat.isDirectory() ? targetPath : path.dirname(targetPath);
-            this.repoRoot = await this.gitService.getRepoRoot(dir);
+            this.repoRoot = await this.gitService.getRepoRoot(nearestExistingDir(targetPath));
         } catch (e: unknown) {
             const msg = e instanceof Error ? e.message : String(e);
             this.postError(`Failed to find git repository: ${msg}`);
@@ -198,7 +250,7 @@ export class GitLogPanel {
         if (!this.messageHandler) {
             this.messageHandler = new MessageHandler(
                 this.gitService,
-                { postMessage: msg => { this.panel.webview.postMessage(msg); } },
+                { postMessage: msg => this.send(msg) },
                 {
                     openDiff: (leftSha, rightSha, filePath, oldPath, status) =>
                         this.openDiff(leftSha, rightSha, filePath, oldPath, status),
@@ -206,12 +258,19 @@ export class GitLogPanel {
                         this.openDiffWithWorkingTree(sha, filePath, status),
                     openFileContents: (sha, filePath) =>
                         this.openFileContents(sha, filePath),
+                    openWorkingFile: filePath => this.openWorkingFile(filePath),
+                    copyText: async text => { await vscode.env.clipboard.writeText(text); },
                 },
                 {
                     createBlamePanel: (sha, filePath) =>
                         GitLogPanel.createBlamePanel(this.extensionUri, this.repoRoot, sha, filePath, this.gitService),
                     createComparePanel: (sha1, sha2, comparePath) =>
                         GitLogPanel.createComparePanel(this.extensionUri, this.repoRoot, sha1, sha2, this.gitService, comparePath),
+                    createWorkingTreeComparePanel: (sha, label, comparePath) =>
+                        GitLogPanel.createWorkingTreeComparePanel(this.extensionUri, this.repoRoot, sha, label, this.gitService, comparePath),
+                    createRefWorkingTreeComparePanel: (ref, comparePath) =>
+                        GitLogPanel.compareRefWithWorkingTree(this.extensionUri, this.repoRoot, ref, this.gitService, comparePath)
+                            .catch((e: unknown) => this.postError(e instanceof Error ? e.message : String(e))),
                     createFileLogPanel: filePath =>
                         GitLogPanel.createFileLogPanel(this.extensionUri, this.repoRoot, filePath, this.gitService),
                 },
@@ -252,7 +311,10 @@ export class GitLogPanel {
         const leftUri = status === 'D'
             ? vscode.Uri.parse(`${DiffDocProvider.scheme}:empty`)
             : DiffDocProvider.encodeUri(this.repoRoot, sha, filePath);
-        const rightUri = vscode.Uri.file(path.join(this.repoRoot, filePath));
+        const fullPath = path.join(this.repoRoot, filePath);
+        const rightUri = fs.existsSync(fullPath)
+            ? vscode.Uri.file(fullPath)
+            : vscode.Uri.parse(`${DiffDocProvider.scheme}:empty`);
 
         const shortSha = sha.substring(0, 8);
         const title = `${path.basename(filePath)} (${shortSha} ↔ Working Tree)`;
@@ -266,11 +328,27 @@ export class GitLogPanel {
         await vscode.window.showTextDocument(doc, { preview: false });
     }
 
+    private async openWorkingFile(filePath: string): Promise<void> {
+        const fullPath = path.join(this.repoRoot, filePath);
+        if (!fs.existsSync(fullPath)) {
+            vscode.window.showInformationMessage(`Git Log Viewer: ${filePath} is not in your working tree any more.`);
+            return;
+        }
+        await vscode.commands.executeCommand('vscode.open', vscode.Uri.file(fullPath));
+    }
+
     private postError(message: string): void {
-        this.panel.webview.postMessage({ type: 'error', message });
+        this.send({ type: 'error', message });
+    }
+
+    // Git can still be working when the user closes the tab, and touching a
+    // disposed webview throws.
+    private send(message: unknown): void {
+        if (!this.disposed) this.panel.webview.postMessage(message);
     }
 
     private dispose(): void {
+        this.disposed = true;
         openPanels.delete(this.panelKey);
         for (const d of this.disposables) {
             d.dispose();
@@ -279,206 +357,43 @@ export class GitLogPanel {
 
     private getHtml(): string {
         const webview = this.panel.webview;
-        const scriptUri = webview.asWebviewUri(
-            vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'main.js'),
-        );
-        const stylesUri = webview.asWebviewUri(
-            vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', 'styles.css'),
+        const asset = (name: string) => webview.asWebviewUri(
+            vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview', name),
         );
         const nonce = getNonce();
-        const cspSource = webview.cspSource;
 
+        return `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+    <link rel="stylesheet" href="${asset('styles.css')}">
+</head>
+<body>${this.getBody()}    <script nonce="${nonce}">var initialState = ${safeJsonStringify(this.initialState)};</script>
+    <script nonce="${nonce}" src="${asset('main.js')}"></script>
+</body>
+</html>`;
+    }
+
+    private getBody(): string {
         switch (this.initialState.mode) {
             case 'compare':
-                return this.getCompareHtml(scriptUri, stylesUri, nonce, cspSource);
+                return compareBody(this.getCompareHeadline());
             case 'blame':
-                return this.getBlameHtml(scriptUri, stylesUri, nonce, cspSource);
+                return BLAME_BODY;
             default:
-                return this.getLogHtml(scriptUri, stylesUri, nonce, cspSource);
+                return LOG_BODY;
         }
     }
 
-    private getLogHtml(
-        scriptUri: vscode.Uri,
-        stylesUri: vscode.Uri,
-        nonce: string,
-        cspSource: string,
-    ): string {
-        return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta http-equiv="Content-Security-Policy"
-          content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
-    <link rel="stylesheet" href="${stylesUri}">
-</head>
-<body>
-    <div id="app">
-        <div id="commit-list-panel" class="panel">
-            <table id="commit-table">
-                <thead><tr>
-                    <th class="col-graph"></th>
-                    <th class="col-sha" data-col="shortHash">SHA-1<span class="sort-arrow"></span></th>
-                    <th class="col-message" data-col="subject">Message<span class="sort-arrow"></span></th>
-                    <th class="col-author" data-col="authorName">Author<span class="sort-arrow"></span></th>
-                    <th class="col-date" data-col="authorDate">Date<span class="sort-arrow"></span></th>
-                </tr></thead>
-                <tbody id="commit-tbody"></tbody>
-            </table>
-            <div id="load-more">Loading...</div>
-        </div>
-        <div class="resizer"></div>
-        <div id="commit-detail-panel" class="panel">
-            <div class="empty-state">Select a commit to view details</div>
-        </div>
-        <div class="resizer"></div>
-        <div id="files-changed-panel" class="panel">
-            <table id="files-table">
-                <thead><tr>
-                    <th class="col-path" data-col="path">Path<span class="sort-arrow"> ▲</span></th>
-                    <th class="col-status" data-col="status">Status<span class="sort-arrow"></span></th>
-                    <th class="col-additions" data-col="additions">+<span class="sort-arrow"></span></th>
-                    <th class="col-deletions" data-col="deletions">-<span class="sort-arrow"></span></th>
-                </tr></thead>
-                <tbody id="files-tbody"></tbody>
-            </table>
-        </div>
-    </div>
-    <div id="context-menu" class="context-menu" style="display:none;">
-        <div class="context-menu-item" id="ctx-show-file-log">Show File Log</div>
-        <div class="context-menu-item" id="ctx-compare">Compare with Previous</div>
-        <div class="context-menu-item" id="ctx-compare-working">Compare with Working Tree</div>
-        <div class="context-menu-item" id="ctx-view-file-contents">View File Contents</div>
-        <div class="context-menu-item" id="ctx-blame">Blame</div>
-        <div class="context-menu-item" id="ctx-copy-path">Copy Path</div>
-        <div class="context-menu-separator"></div>
-        <div class="context-menu-item" id="ctx-folder-view">Folder View</div>
-        <div class="context-menu-separator"></div>
-        <div class="context-menu-item" id="ctx-clear-filters" style="display:none;">Clear Filters</div>
-        <div class="context-menu-item" id="ctx-refresh"><span>Refresh</span><span class="context-menu-hotkey">F5</span></div>
-    </div>
-    <div id="commit-context-menu" class="context-menu" style="display:none;">
-        <div class="context-menu-item" id="ctx-compare-revisions">Compare Selected Revisions</div>
-        <div class="context-menu-separator" id="ctx-compare-separator"></div>
-        <div class="context-menu-item" id="ctx-branches">Branches</div>
-        <div class="context-menu-separator"></div>
-        <div class="context-menu-item" id="ctx-commit-clear-filters" style="display:none;">Clear Filters</div>
-        <div class="context-menu-item" id="ctx-commit-refresh"><span>Refresh</span><span class="context-menu-hotkey">F5</span></div>
-    </div>
-    <div id="branches-submenu" class="context-menu" style="display:none;"></div>
-    <div id="commit-graph-tooltip" style="display:none;"></div>
-    <script nonce="${nonce}">var initialState = ${safeJsonStringify(this.initialState)};</script>
-    <script nonce="${nonce}" src="${scriptUri}"></script>
-</body>
-</html>`;
-    }
-
-    private getCompareHtml(
-        scriptUri: vscode.Uri,
-        stylesUri: vscode.Uri,
-        nonce: string,
-        cspSource: string,
-    ): string {
+    private getCompareHeadline(): string {
         const short1 = this.initialState.sha1?.substring(0, 8) || '';
         const short2 = this.initialState.sha2?.substring(0, 8) || '';
-        return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta http-equiv="Content-Security-Policy"
-          content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
-    <link rel="stylesheet" href="${stylesUri}">
-</head>
-<body>
-    <div id="app" class="compare-mode">
-        <div id="compare-header" class="compare-header">
-            Comparing <span class="detail-sha">${short1}</span> ↔ <span class="detail-sha">${short2}</span>
-        </div>
-        <div id="compare-details" class="compare-details">
-            <div id="compare-detail-1" class="compare-detail-pane">
-                <div class="empty-state">Loading...</div>
-            </div>
-            <div class="resizer-col" id="compare-resizer-col"></div>
-            <div id="compare-detail-2" class="compare-detail-pane">
-                <div class="empty-state">Loading...</div>
-            </div>
-        </div>
-        <div class="resizer"></div>
-        <div id="files-changed-panel" class="panel">
-            <table id="files-table">
-                <thead><tr>
-                    <th class="col-path" data-col="path">Path<span class="sort-arrow"> ▲</span></th>
-                    <th class="col-status" data-col="status">Status<span class="sort-arrow"></span></th>
-                    <th class="col-additions" data-col="additions">+<span class="sort-arrow"></span></th>
-                    <th class="col-deletions" data-col="deletions">-<span class="sort-arrow"></span></th>
-                </tr></thead>
-                <tbody id="files-tbody"></tbody>
-            </table>
-        </div>
-    </div>
-    <div id="context-menu" class="context-menu" style="display:none;">
-        <div class="context-menu-item" id="ctx-show-file-log">Show File Log</div>
-        <div class="context-menu-item" id="ctx-compare" style="display:none;">Compare with Previous</div>
-        <div class="context-menu-item" id="ctx-compare-working" style="display:none;">Compare with Working Tree</div>
-        <div class="context-menu-item" id="ctx-view-file-contents">View File Contents</div>
-        <div class="context-menu-item" id="ctx-blame">Blame</div>
-        <div class="context-menu-item" id="ctx-copy-path">Copy Path</div>
-        <div class="context-menu-separator"></div>
-        <div class="context-menu-item" id="ctx-folder-view">Folder View</div>
-        <div class="context-menu-separator"></div>
-        <div class="context-menu-item" id="ctx-clear-filters" style="display:none;">Clear Filters</div>
-        <div class="context-menu-item" id="ctx-refresh"><span>Refresh</span><span class="context-menu-hotkey">F5</span></div>
-    </div>
-    <script nonce="${nonce}">var initialState = ${safeJsonStringify(this.initialState)};</script>
-    <script nonce="${nonce}" src="${scriptUri}"></script>
-</body>
-</html>`;
-    }
-
-    private getBlameHtml(
-        scriptUri: vscode.Uri,
-        stylesUri: vscode.Uri,
-        nonce: string,
-        cspSource: string,
-    ): string {
-        return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta http-equiv="Content-Security-Policy"
-          content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
-    <link rel="stylesheet" href="${stylesUri}">
-</head>
-<body>
-    <div id="app" class="blame-mode">
-        <div id="blame-main">
-            <div id="blame-gutter-panel" class="panel">
-                <table id="blame-gutter-table">
-                    <tbody id="blame-gutter-tbody"></tbody>
-                </table>
-            </div>
-            <div id="blame-code-panel" class="panel">
-                <table id="blame-code-table">
-                    <tbody id="blame-code-tbody"></tbody>
-                </table>
-            </div>
-        </div>
-        <div class="resizer-col" id="blame-resizer-col"></div>
-        <div id="blame-commit-info" class="panel">
-            <div class="empty-state">Hover over a revision to see commit details</div>
-        </div>
-    </div>
-    <div id="context-menu" class="context-menu" style="display:none;">
-        <div class="context-menu-item" id="ctx-show-file-log" style="display:none;">Show File Log</div>
-        <div class="context-menu-item" id="ctx-compare" style="display:none;">Compare with Previous</div>
-        <div class="context-menu-item" id="ctx-compare-working" style="display:none;">Compare with Working Tree</div>
-        <div class="context-menu-item" id="ctx-blame" style="display:none;">Blame</div>
-        <div class="context-menu-item" id="ctx-copy-path" style="display:none;">Copy Path</div>
-    </div>
-    <script nonce="${nonce}">var initialState = ${safeJsonStringify(this.initialState)};</script>
-    <script nonce="${nonce}" src="${scriptUri}"></script>
-</body>
-</html>`;
+        const headline = this.initialState.workingTree
+            ? `Comparing ${this.initialState.mergeBase ? 'merge-base with ' : ''}<span class="detail-sha">${escapeHtml(this.initialState.refLabel || short1)}</span>${this.initialState.refLabel && this.initialState.refLabel !== short1 ? ` (<span class="detail-sha">${short1}</span>)` : ''} ↔ <span class="detail-sha">Working Tree</span>`
+            : `Comparing <span class="detail-sha">${short1}</span> ↔ <span class="detail-sha">${short2}</span>`;
+        return headline;
     }
 }
 

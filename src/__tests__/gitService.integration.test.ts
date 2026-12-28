@@ -4,6 +4,7 @@ import { createFixtureRepo, FixtureRepo } from './helpers/createFixtureRepo';
 import { GitService } from '../gitService';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 
 let repo: FixtureRepo;
 let git: GitService;
@@ -35,36 +36,6 @@ describe('getRepoRoot', () => {
 
     it('rejects for path outside any repo', async () => {
         await expect(git.getRepoRoot('/tmp')).rejects.toThrow();
-    });
-});
-
-describe('resolveRef', () => {
-    it('resolves HEAD', async () => {
-        const result = await git.resolveRef(repo.repoRoot, 'HEAD');
-        const expected = rawGit(['rev-parse', '--short', 'HEAD']);
-        expect(result).toBe(expected);
-    });
-
-    it('resolves tag v1.0', async () => {
-        const result = await git.resolveRef(repo.repoRoot, 'v1.0');
-        const expected = rawGit(['rev-parse', '--short', 'v1.0']);
-        expect(result).toBe(expected);
-    });
-
-    it('resolves tag v2.0', async () => {
-        const result = await git.resolveRef(repo.repoRoot, 'v2.0');
-        const expected = rawGit(['rev-parse', '--short', 'v2.0']);
-        expect(result).toBe(expected);
-    });
-
-    it('resolves branch name', async () => {
-        const result = await git.resolveRef(repo.repoRoot, 'main');
-        const expected = rawGit(['rev-parse', '--short', 'main']);
-        expect(result).toBe(expected);
-    });
-
-    it('rejects for nonexistent ref', async () => {
-        await expect(git.resolveRef(repo.repoRoot, 'nonexistent-ref')).rejects.toThrow();
     });
 });
 
@@ -226,8 +197,8 @@ describe('getLog', () => {
         });
 
         it('tagged commit shows tag name in refs', async () => {
-            // Use resolveRef to get the tagged commit, then getCommitDetail-style check
-            const tagSha = await git.resolveRef(repo.repoRoot, 'v1.0');
+            // The tagged commit, then getCommitDetail-style check
+            const tagSha = rawGit(['rev-parse', '--short', 'v1.0']);
             expect(tagSha.length).toBeGreaterThan(0);
 
             // Verify tags exist by checking raw git
@@ -474,31 +445,55 @@ describe('getDiffBetween', () => {
     });
 });
 
-describe('getPreviousFileCommit', () => {
-    it('returns previous commit for a file with multiple changes', async () => {
-        const file = 'src/components/footer.ts';
-        const allFileCommits = rawGit(['log', '--format=%H', '--', file]).split('\n').filter(Boolean);
-        // Asserted rather than used as a runtime guard: this file is touched
-        // repeatedly throughout the fixture's construction, and a silent
-        // no-op here (from a conditional this test used to have) is exactly
-        // what let the >= 2 branch go untested once the assumption it
-        // guarded stopped holding for a *different* file elsewhere.
-        expect(allFileCommits.length).toBeGreaterThanOrEqual(2);
-        const [current, expected] = allFileCommits;
-        const result = await git.getPreviousFileCommit(repo.repoRoot, current, file);
-        expect(result).toBe(expected);
+describe('getFirstParent', () => {
+    it('returns the first parent', async () => {
+        const head = rawGit(['rev-parse', 'HEAD']);
+        expect(await git.getFirstParent(repo.repoRoot, head)).toBe(rawGit(['rev-parse', 'HEAD^']));
     });
 
-    it('returns null for a file with only one commit', async () => {
-        // Written once in the fixture (Phase 22) and never touched again -
-        // deterministically single-commit, unlike a file picked by querying
-        // "whatever happens to have count 1 right now".
-        const file = 'src/experimental/revert-target.ts';
-        const count = parseInt(rawGit(['rev-list', '--count', 'HEAD', '--', file]), 10);
-        expect(count).toBe(1);
-        const sha = repo.commits['revert-target-main'];
-        const result = await git.getPreviousFileCommit(repo.repoRoot, sha, file);
-        expect(result).toBeNull();
+    it('returns null for a root commit', async () => {
+        const [root] = rawGit(['rev-list', '--max-parents=0', 'HEAD']).split('\n');
+        expect(await git.getFirstParent(repo.repoRoot, root)).toBeNull();
+    });
+});
+
+describe('names that look like something else', () => {
+    let dir: string;
+    const run = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf-8' }).trim();
+    const commitFile = (name: string) => {
+        fs.writeFileSync(path.join(dir, name), name);
+        run('add', '-A');
+        run('commit', '-qm', `add ${name}`);
+    };
+
+    beforeAll(() => {
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'glv-names-'));
+        run('init', '-q');
+        run('config', 'user.email', 't@example.com');
+        run('config', 'user.name', 't');
+        commitFile('[id].tsx');
+        commitFile('i.tsx');
+    });
+
+    afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    it('treats brackets in a path literally', async () => {
+        for (const follow of [false, true]) {
+            const commits = await git.getLog(dir, '[id].tsx', 0, 10, undefined, undefined, follow);
+            expect(commits.map(c => c.subject)).toEqual(['add [id].tsx']);
+        }
+    });
+
+    it('never reads a branch name as an option', async () => {
+        const out = path.join(dir, 'written');
+        await expect(git.getLog(dir, '.', 0, 10, undefined, undefined, false, [`--output=${out}`])).rejects.toThrow();
+        expect(fs.existsSync(out)).toBe(false);
+    });
+
+    it('never reads a revision as an option', async () => {
+        const out = path.join(dir, 'written');
+        await git.getFileAtRevision(dir, `--output=${out}`, 'x').catch(() => {});
+        expect(fs.readdirSync(dir).filter(f => f.startsWith('written'))).toEqual([]);
     });
 });
 
@@ -662,5 +657,208 @@ describe('getLineHistory', () => {
         await expect(
             git.getLineHistory(repo.repoRoot, 'src/experimental/revert-target.ts', 9999, 10005),
         ).rejects.toThrow();
+    });
+});
+
+describe('resolveCompareBase', () => {
+    it('resolves a branch name to its commit sha', async () => {
+        const tip = rawGit(['rev-parse', 'HEAD']);
+        const branch = rawGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+        expect(await git.resolveCompareBase(repo.repoRoot, branch, false)).toBe(tip);
+    });
+
+    it('uses the merge-base with HEAD when asked', async () => {
+        const first = repo.commits['foundation-0'];
+        // A ref that is an ancestor of HEAD: merge-base is the ref itself.
+        expect(await git.resolveCompareBase(repo.repoRoot, first, true)).toBe(first);
+    });
+
+    it('merge-base differs from the ref tip when the histories have diverged', async () => {
+        const base = rawGit(['rev-parse', 'HEAD']);
+        rawGit(['checkout', '-q', '-b', 'tmp-diverge-a']);
+        rawGit(['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '--allow-empty', '-m', 'a']);
+        const tipA = rawGit(['rev-parse', 'HEAD']);
+        rawGit(['checkout', '-q', '-']);
+        try {
+            expect(await git.resolveCompareBase(repo.repoRoot, 'tmp-diverge-a', false)).toBe(tipA);
+            expect(await git.resolveCompareBase(repo.repoRoot, 'tmp-diverge-a', true)).toBe(base);
+        } finally {
+            rawGit(['branch', '-q', '-D', 'tmp-diverge-a']);
+        }
+    });
+
+    it('rejects an unknown ref', async () => {
+        await expect(git.resolveCompareBase(repo.repoRoot, 'no-such-ref', true)).rejects.toThrow();
+    });
+
+    it('does not treat a ref that looks like an option as one', async () => {
+        await expect(git.resolveCompareBase(repo.repoRoot, '--help', false)).rejects.toThrow();
+    });
+});
+
+describe('getDiffAgainstWorkingTree', () => {
+    const edited = 'src/components/footer.ts';
+    const added = 'src/components/zz-untracked.ts';
+    const outside = 'src/utils/zz-untracked-outside.ts';
+    let original: string;
+
+    beforeAll(() => {
+        original = fs.readFileSync(path.join(repo.repoRoot, edited), 'utf-8');
+        fs.appendFileSync(path.join(repo.repoRoot, edited), '\n// local edit\n');
+        fs.writeFileSync(path.join(repo.repoRoot, added), 'a\nb\nc\n');
+        fs.writeFileSync(path.join(repo.repoRoot, outside), 'x\n');
+    });
+
+    afterAll(() => {
+        fs.writeFileSync(path.join(repo.repoRoot, edited), original);
+        fs.rmSync(path.join(repo.repoRoot, added), { force: true });
+        fs.rmSync(path.join(repo.repoRoot, outside), { force: true });
+    });
+
+    it('lists uncommitted edits and untracked files', async () => {
+        const files = await git.getDiffAgainstWorkingTree(repo.repoRoot, rawGit(['rev-parse', 'HEAD']));
+        const byPath = new Map(files.map(f => [f.path, f]));
+        expect(byPath.get(edited)?.status).toBe('M');
+        expect(byPath.get(edited)?.additions).toBeGreaterThan(0);
+        expect(byPath.get(added)).toMatchObject({ status: 'A', additions: 3, deletions: 0 });
+    });
+
+    it('includes committed differences from an older base', async () => {
+        const files = await git.getDiffAgainstWorkingTree(repo.repoRoot, repo.commits['foundation-0']);
+        expect(files.length).toBeGreaterThan(2);
+    });
+
+    it('restricts both tracked and untracked results to the pathspec', async () => {
+        const files = await git.getDiffAgainstWorkingTree(repo.repoRoot, rawGit(['rev-parse', 'HEAD']), 'src/components');
+        expect(files.map(f => f.path)).toContain(added);
+        expect(files.map(f => f.path)).not.toContain(outside);
+        expect(files.every(f => f.path.startsWith('src/components/'))).toBe(true);
+    });
+
+    it('reports no changes for a clean path', async () => {
+        const files = await git.getDiffAgainstWorkingTree(repo.repoRoot, rawGit(['rev-parse', 'HEAD']), 'src/services');
+        expect(files).toHaveLength(0);
+    });
+});
+
+describe('listTags', () => {
+    it('lists tags, newest first', async () => {
+        rawGit(['tag', 'zz-tmp-tag']);
+        try {
+            expect(await git.listTags(repo.repoRoot)).toContain('zz-tmp-tag');
+        } finally {
+            rawGit(['tag', '-d', 'zz-tmp-tag']);
+        }
+    });
+});
+
+describe('getDefaultBranch / getLatestTag', () => {
+    it('falls back to a conventionally named branch when origin/HEAD is not set', async () => {
+        const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'glv-default-'));
+        try {
+            execFileSync('git', ['init', '-q', '-b', 'master'], { cwd: dir });
+            execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: dir });
+            expect(await git.getDefaultBranch(dir)).toBe('master');
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('prefers the remote HEAD when one is set', async () => {
+        rawGit(['update-ref', 'refs/remotes/origin/zz-trunk', 'HEAD']);
+        rawGit(['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/zz-trunk']);
+        try {
+            expect(await git.getDefaultBranch(repo.repoRoot)).toBe('origin/zz-trunk');
+        } finally {
+            rawGit(['symbolic-ref', '--delete', 'refs/remotes/origin/HEAD']);
+            rawGit(['update-ref', '-d', 'refs/remotes/origin/zz-trunk']);
+        }
+    });
+
+    it('latest tag is the nearest one reachable from HEAD, null without tags', async () => {
+        const before = await git.getLatestTag(repo.repoRoot);
+        rawGit(['tag', 'zz-latest-tag']);
+        try {
+            expect(await git.getLatestTag(repo.repoRoot)).toBe('zz-latest-tag');
+        } finally {
+            rawGit(['tag', '-d', 'zz-latest-tag']);
+        }
+        expect(await git.getLatestTag(repo.repoRoot)).toBe(before);
+    });
+
+    it('returns null when there is no default branch candidate', async () => {
+        const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'glv-nobranch-'));
+        try {
+            execFileSync('git', ['init', '-q', '-b', 'zz-feature'], { cwd: dir });
+            expect(await git.getDefaultBranch(dir)).toBeNull();
+            expect(await git.getLatestTag(dir)).toBeNull();
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('getObjectType', () => {
+    it('tells files from folders at a revision, null when absent', async () => {
+        expect(await git.getObjectType(repo.repoRoot, 'HEAD', 'src/components')).toBe('tree');
+        expect(await git.getObjectType(repo.repoRoot, 'HEAD', 'src/components/footer.ts')).toBe('blob');
+        expect(await git.getObjectType(repo.repoRoot, 'HEAD', 'no/such/path')).toBeNull();
+    });
+});
+
+// Real git output, not hand-written fixtures: these are exactly the paths the
+// non -z formats mangle.
+describe('awkward paths', () => {
+    let dir: string;
+    const run = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@x', ...args], { cwd: dir, encoding: 'utf-8' });
+
+    beforeAll(() => {
+        dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'glv-paths-'));
+        run('init', '-q');
+        fs.mkdirSync(path.join(dir, 'src'));
+        fs.writeFileSync(path.join(dir, 'a.txt'), '1\n2\n3\n4\n');
+        fs.writeFileSync(path.join(dir, 'src', 'b.txt'), '5\n6\n7\n8\n');
+        fs.writeFileSync(path.join(dir, 'café menu.txt'), 'x\n');
+        run('add', '-A');
+        run('commit', '-qm', '1');
+        fs.mkdirSync(path.join(dir, 'src', 'sub'));
+        run('mv', 'a.txt', 'renamed.txt');
+        run('mv', 'src/b.txt', 'src/sub/b.txt');
+        fs.appendFileSync(path.join(dir, 'café menu.txt'), 'y\n');
+        run('add', '-A');
+        run('commit', '-qm', '2');
+    });
+
+    afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    const expected = [
+        { path: 'café menu.txt', status: 'M' },
+        { path: 'renamed.txt', oldPath: 'a.txt', status: 'R' },
+        { path: 'src/sub/b.txt', oldPath: 'src/b.txt', status: 'R' },
+    ];
+
+    it('reads renames and non-ASCII names in a commit', async () => {
+        const files = await git.getCommitFiles(dir, run('rev-parse', 'HEAD').trim());
+        expect(files).toMatchObject(expected);
+        expect(files).toHaveLength(3);
+    });
+
+    it('reads them when comparing two commits', async () => {
+        const files = await git.getDiffBetween(dir, 'HEAD~1', 'HEAD');
+        expect(files).toMatchObject(expected);
+        expect(files).toHaveLength(3);
+    });
+});
+
+describe('getCurrentBranch', () => {
+    it('names the checked-out branch, and is null on a detached HEAD', async () => {
+        const branch = rawGit(['rev-parse', '--abbrev-ref', 'HEAD']);
+        expect(await git.getCurrentBranch(repo.repoRoot)).toBe(branch);
+        rawGit(['checkout', '-q', '--detach']);
+        try {
+            expect(await git.getCurrentBranch(repo.repoRoot)).toBeNull();
+        } finally {
+            rawGit(['checkout', '-q', branch]);
+        }
     });
 });

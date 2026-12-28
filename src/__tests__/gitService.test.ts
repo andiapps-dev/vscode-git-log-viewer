@@ -105,8 +105,8 @@ describe('parseCommitDetail', () => {
 
 describe('parseStatusAndNumstat', () => {
     it('parses modified files', () => {
-        const statusOut = 'M\tsrc/foo.ts\nM\tsrc/bar.ts';
-        const numstatOut = '10\t5\tsrc/foo.ts\n3\t1\tsrc/bar.ts';
+        const statusOut = 'M\0src/foo.ts\0M\0src/bar.ts\0';
+        const numstatOut = '10\t5\tsrc/foo.ts\x003\t1\tsrc/bar.ts\0';
 
         const result = parseStatusAndNumstat(statusOut, numstatOut);
         expect(result).toHaveLength(2);
@@ -121,8 +121,8 @@ describe('parseStatusAndNumstat', () => {
     });
 
     it('parses added and deleted files', () => {
-        const statusOut = 'A\tnew.ts\nD\told.ts';
-        const numstatOut = '20\t0\tnew.ts\n0\t15\told.ts';
+        const statusOut = 'A\0new.ts\0D\0old.ts\0';
+        const numstatOut = '20\t0\tnew.ts\x000\t15\told.ts\0';
 
         const result = parseStatusAndNumstat(statusOut, numstatOut);
         expect(result[0]).toMatchObject({ path: 'new.ts', status: 'A', additions: 20, deletions: 0 });
@@ -130,8 +130,8 @@ describe('parseStatusAndNumstat', () => {
     });
 
     it('parses renamed files', () => {
-        const statusOut = 'R100\told/path.ts\tnew/path.ts';
-        const numstatOut = '2\t1\told/path.ts\tnew/path.ts';
+        const statusOut = 'R100\0old/path.ts\0new/path.ts\0';
+        const numstatOut = '2\t1\t\0old/path.ts\0new/path.ts\0';
 
         const result = parseStatusAndNumstat(statusOut, numstatOut);
         expect(result).toHaveLength(1);
@@ -145,8 +145,8 @@ describe('parseStatusAndNumstat', () => {
     });
 
     it('parses copied files', () => {
-        const statusOut = 'C100\tsrc.ts\tdest.ts';
-        const numstatOut = '0\t0\tsrc.ts\tdest.ts';
+        const statusOut = 'C100\0src.ts\0dest.ts\0';
+        const numstatOut = '0\t0\t\0src.ts\0dest.ts\0';
 
         const result = parseStatusAndNumstat(statusOut, numstatOut);
         expect(result[0].status).toBe('C');
@@ -154,8 +154,8 @@ describe('parseStatusAndNumstat', () => {
     });
 
     it('handles binary files (- for additions/deletions)', () => {
-        const statusOut = 'M\timage.png';
-        const numstatOut = '-\t-\timage.png';
+        const statusOut = 'M\0image.png\0';
+        const numstatOut = '-\t-\timage.png\0';
 
         const result = parseStatusAndNumstat(statusOut, numstatOut);
         expect(result[0]).toMatchObject({ path: 'image.png', additions: 0, deletions: 0 });
@@ -171,7 +171,7 @@ describe('parseStatusAndNumstat', () => {
         // happen with real git output, but the parser shouldn't throw or
         // drop the file if it does.
         const statusOut = '';
-        const numstatOut = '5\t2\tsrc/orphan.ts';
+        const numstatOut = '5\t2\tsrc/orphan.ts\0';
 
         const result = parseStatusAndNumstat(statusOut, numstatOut);
         expect(result).toEqual([{ path: 'src/orphan.ts', oldPath: undefined, status: 'M', additions: 5, deletions: 2 }]);

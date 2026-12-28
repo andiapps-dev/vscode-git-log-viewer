@@ -44,9 +44,16 @@ specific branches (multi-select) instead of just the checked-out branch, or choo
 - **Blame and Compare panels** — vertical dividers are also draggable
 
 ### Compare Revisions
-Ctrl+click two commits in the log view, then right-click and select **Compare Selected Revisions** to see the files changed between those commits. From a folder's log, the list is limited to files under that folder. Each commit's details are shown side-by-side at the top for context.
+Ctrl+click two commits in the log view, then right-click and select **Compare Selected Commits** to see the files changed between those commits. From a folder's log, the list is limited to files under that folder. Each commit's details are shown side-by-side at the top for context.
 
 When viewing a single file's log, comparing two revisions opens a direct diff of that file between the two commits.
+
+### Compare with the Working Tree
+- **Git Compare ▸** — right-click a file or folder in the Explorer, an editor, or the Source Control view and open this submenu: **Compare with Default Branch** (the remote's HEAD, else `main`/`master`/`develop`/`trunk`), **Compare with Latest Tag** (the nearest tag reachable from HEAD), or **Compare with Branch or Tag…** to pick any ref (your current branch is listed first; comparing against it shows only uncommitted changes). The compare commands are in the Command Palette too, where they cover the whole repository. A file opens as a diff against your working copy; a folder opens a compare view listing the files under it that differ, including uncommitted edits and new untracked files. Double-click a file to diff it.
+- **Compare Branch with Working Tree** — right-click in the commit list and choose a branch or tag from the submenu to compare it against the working tree, limited to the folder the log was opened from.
+- **Compare Commit with Working Tree** — select one commit in the log, right-click, and choose it to compare that commit against your working tree (limited to the folder when you opened the log from one).
+
+By default the comparison starts from the point where your current branch diverged from the chosen branch (the merge-base, like `git diff <branch>...`), so only your own changes are listed rather than everything that has since landed on that branch. Set `gitLogViewer.compareWithBranch.useMergeBase` to `false` to compare against the branch's current tip instead.
 
 ### File History
 Right-click any file in the changed files list and select **Show File Log** to open a new log tab scoped to just that file.
@@ -60,6 +67,8 @@ currently selected line(s).
 Double-click any file in the changed files list to compare it against its previous revision using VS Code's built-in diff editor. Works in both the log view and the compare revisions view.
 
 Right-click a file in the changed files list and select **Compare with Working Tree** to diff that revision of the file against the current contents on disk, including any uncommitted changes.
+
+Right-click a file and select **Open File** to open your working copy of it.
 
 Right-click a file and select **View File Contents** to open that file's content at the
 selected revision in a read-only tab, instead of only ever showing it as one side of a diff.
@@ -98,10 +107,12 @@ All views automatically adapt to your VS Code theme (dark, light, or high contra
 | F5 (Git Log Viewer panel focused) | Refresh the commit list (or compare view) — rebindable like any other command |
 | Click commit | Select commit, show details and changed files |
 | Ctrl+Click commit | Multi-select (up to 2 commits for comparison) |
-| Right-click commit (2 selected) | Compare Selected Revisions |
+| Right-click commit (2 selected) | Compare Selected Commits |
+| Right-click commit (1 selected) | Compare Commit with Working Tree, Copy SHA, Copy Commit Message |
+| Right-click commit | Compare Branch with Working Tree ▸ |
 | Right-click commit | Branches |
 | Double-click file | Compare with previous revision |
-| Right-click file | Show File Log, Compare with Previous, Compare with Working Tree, View File Contents, Blame, Copy Path |
+| Right-click file | Show File Log, Open File, Compare with Previous, Compare with Working Tree, View File Contents, Blame, Copy Path |
 | Right-click (changed files list) | Folder View, Clear Filters, Refresh |
 | Right-click (commit list) | Branches, Clear Filters, Refresh |
 | Drag column header edge | Resize column |
@@ -112,6 +123,7 @@ All views automatically adapt to your VS Code theme (dark, light, or high contra
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `gitLogViewer.pageSize` | `100` | Number of commits to load per batch when scrolling the commit list. |
+| `gitLogViewer.compareWithBranch.useMergeBase` | `true` | Compare with Branch: compare against the point where the current branch diverged from the chosen branch, so only your own changes are listed. Turn off to compare against the branch's current tip. |
 
 ## Requirements
 

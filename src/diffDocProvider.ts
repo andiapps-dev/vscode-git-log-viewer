@@ -8,7 +8,7 @@ interface DiffDocParams {
 }
 
 export class DiffDocProvider implements vscode.TextDocumentContentProvider {
-    static readonly scheme = 'git-log-viewer';
+    static scheme = 'git-log-viewer';
 
     constructor(private gitService: GitService) {}
 

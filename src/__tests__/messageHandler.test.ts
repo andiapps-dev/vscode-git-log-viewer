@@ -25,10 +25,14 @@ function createHandler(
         openDiff: vi.fn(),
         openDiffWithWorkingTree: vi.fn(),
         openFileContents: vi.fn(),
+        openWorkingFile: vi.fn(),
+        copyText: vi.fn(),
     };
     const panelCreator: PanelCreator = overrides?.panelCreator || {
         createBlamePanel: vi.fn(),
         createComparePanel: vi.fn(),
+        createWorkingTreeComparePanel: vi.fn(),
+        createRefWorkingTreeComparePanel: vi.fn(),
         createFileLogPanel: vi.fn(),
     };
     const state: InitialState = {
@@ -242,41 +246,53 @@ describe('compareWithPrevious', () => {
         expect(leftSha).not.toBe(sha);
     });
 
-    it('uses provided previousSha when given', async () => {
+    it('diffs a merge entry against the parent it names', async () => {
         const { handler, diffOpener } = createHandler();
         const sha = repo.commits['dev-0'];
-        const prevSha = repo.commits['foundation-0'];
+        const parentSha = repo.commits['foundation-0'];
 
         await handler.handle({
             type: 'compareWithPrevious',
             sha,
-            previousSha: prevSha,
+            parentSha,
             filePath: 'src/components/footer.ts',
             status: 'M',
         });
 
         const openDiff = (diffOpener.openDiff as ReturnType<typeof vi.fn>);
-        expect(openDiff.mock.calls[0][0]).toBe(prevSha);
+        expect(openDiff.mock.calls[0][0]).toBe(parentSha);
     });
 
-    it('falls back to comparing the commit against itself when there is no previous commit', async () => {
+    it('looks up the status in the commit when none is sent', async () => {
         const { handler, diffOpener } = createHandler();
-        // Written once in the fixture and never touched again - genuinely
-        // has no previous commit, unlike relying on a file that merely
-        // looks like it might not.
-        const sha = repo.commits['revert-target-main'];
+        const sha = repo.commits['foundation-0'];
+        const [added] = await gitService.getCommitFiles(repo.repoRoot, sha);
 
-        await handler.handle({
-            type: 'compareWithPrevious',
-            sha,
-            filePath: 'src/experimental/revert-target.ts',
-            status: 'A',
-        });
+        await handler.handle({ type: 'compareWithPrevious', sha, filePath: added.path });
 
         const openDiff = (diffOpener.openDiff as ReturnType<typeof vi.fn>);
-        const [leftSha, rightSha] = openDiff.mock.calls[0];
-        expect(leftSha).toBe(sha);
-        expect(rightSha).toBe(sha);
+        expect(openDiff.mock.calls[0][4]).toBe(added.status);
+    });
+
+    it('echoes the requestId on commitsLoaded and errors', async () => {
+        const { handler, sender } = createHandler();
+        const post = sender.postMessage as ReturnType<typeof vi.fn>;
+        await handler.handle({ type: 'requestCommits', offset: 0, count: 1, requestId: 7 });
+        await handler.handle({ type: 'requestCommits', offset: 0, count: 1, requestId: 8, branches: ['nope'] });
+
+        expect(post.mock.calls[0][0]).toMatchObject({ type: 'commitsLoaded', requestId: 7 });
+        expect(post.mock.calls[1][0]).toMatchObject({ type: 'error', requestId: 8 });
+    });
+
+    it('falls back to comparing a root commit against itself', async () => {
+        const { handler, diffOpener } = createHandler();
+        const sha = repo.commits['foundation-0'];
+        const [added] = await gitService.getCommitFiles(repo.repoRoot, sha);
+
+        await handler.handle({ type: 'compareWithPrevious', sha, filePath: added.path, status: 'A' });
+
+        const openDiff = (diffOpener.openDiff as ReturnType<typeof vi.fn>);
+        expect(openDiff.mock.calls[0].slice(0, 2)).toEqual([sha, sha]);
     });
 });
 
@@ -452,6 +468,8 @@ describe('error handling', () => {
         const panelCreator: PanelCreator = {
             createBlamePanel: vi.fn(() => { throw 'a plain string rejection, not an Error'; }),
             createComparePanel: vi.fn(),
+            createWorkingTreeComparePanel: vi.fn(),
+            createRefWorkingTreeComparePanel: vi.fn(),
             createFileLogPanel: vi.fn(),
         };
         const { handler, sender } = createHandler({}, { panelCreator });
@@ -474,5 +492,76 @@ describe('error handling', () => {
         // it resolves to.
         const msg = (sender.postMessage as ReturnType<typeof vi.fn>).mock.calls[0][0];
         expect(msg.type).toBe('error');
+    });
+});
+
+describe('compare against the working tree', () => {
+    it('compareCommitWithWorkingTree opens a working-tree panel scoped to the logged folder', async () => {
+        const targetPath = repo.repoRoot + '/src/components';
+        const { handler, panelCreator } = createHandler({ mode: 'log', isFile: false, targetPath });
+        await handler.handle({ type: 'compareCommitWithWorkingTree', sha: 'abcdef1234567890' });
+
+        expect(panelCreator.createWorkingTreeComparePanel).toHaveBeenCalledWith('abcdef1234567890', 'abcdef12', 'src/components');
+    });
+
+    it('compareCommitWithWorkingTree from the repo root is unscoped', async () => {
+        const { handler, panelCreator } = createHandler({ mode: 'log', isFile: false });
+        await handler.handle({ type: 'compareCommitWithWorkingTree', sha: 'abcdef1234567890' });
+
+        expect(panelCreator.createWorkingTreeComparePanel).toHaveBeenCalledWith('abcdef1234567890', 'abcdef12', undefined);
+    });
+
+    it('requestCompareFiles posts files + detail1 only', async () => {
+        const sha1 = repo.commits['foundation-0'];
+        const { handler, sender } = createHandler({ mode: 'compare', sha1, workingTree: true });
+        await handler.handle({ type: 'requestCompareFiles' });
+
+        const msg = (sender.postMessage as ReturnType<typeof vi.fn>).mock.calls[0][0];
+        expect(msg.type).toBe('compareFilesLoaded');
+        expect(msg.detail1.hash).toBe(sha1);
+        expect(msg.detail2).toBeUndefined();
+        expect(Array.isArray(msg.files)).toBe(true);
+    });
+
+    it('compareFile opens the file against the working tree', async () => {
+        const sha1 = repo.commits['foundation-0'];
+        const { handler, diffOpener } = createHandler({ mode: 'compare', sha1, workingTree: true });
+        await handler.handle({ type: 'compareFile', filePath: 'src/components/footer.ts', status: 'M' });
+
+        expect(diffOpener.openDiffWithWorkingTree).toHaveBeenCalledWith(sha1, 'src/components/footer.ts');
+        expect(diffOpener.openDiff).not.toHaveBeenCalled();
+    });
+});
+
+describe('compareBranchWithWorkingTree', () => {
+    it('passes the branch and the logged folder to the panel creator', async () => {
+        const targetPath = repo.repoRoot + '/src/components';
+        const { handler, panelCreator } = createHandler({ mode: 'log', isFile: false, targetPath });
+        await handler.handle({ type: 'compareBranchWithWorkingTree', ref: 'feature/x' });
+
+        expect(panelCreator.createRefWorkingTreeComparePanel).toHaveBeenCalledWith('feature/x', 'src/components');
+    });
+
+    it('is unscoped from the repo root', async () => {
+        const { handler, panelCreator } = createHandler({ mode: 'log', isFile: false });
+        await handler.handle({ type: 'compareBranchWithWorkingTree', ref: 'main' });
+
+        expect(panelCreator.createRefWorkingTreeComparePanel).toHaveBeenCalledWith('main', undefined);
+    });
+});
+
+describe('openFile and copyCommitMessage', () => {
+    it('opens the working copy of the file', async () => {
+        const { handler, diffOpener } = createHandler();
+        await handler.handle({ type: 'openFile', filePath: 'src/a.ts' });
+        expect(diffOpener.openWorkingFile).toHaveBeenCalledWith('src/a.ts');
+    });
+
+    it('copies the full commit message', async () => {
+        const sha = repo.commits['foundation-0'];
+        const { handler, diffOpener } = createHandler();
+        await handler.handle({ type: 'copyCommitMessage', sha });
+        const detail = await gitService.getCommitDetail(repo.repoRoot, sha);
+        expect(diffOpener.copyText).toHaveBeenCalledWith(detail.body);
     });
 });

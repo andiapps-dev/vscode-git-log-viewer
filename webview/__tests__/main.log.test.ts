@@ -41,7 +41,7 @@ describe('log mode: initial load + rendering', () => {
     it('requests commits on load and renders the response', async () => {
         const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
 
-        expect(api.postMessage).toHaveBeenCalledWith({ type: 'requestCommits', offset: 0, count: 100 });
+        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'requestCommits', offset: 0, count: 100 }));
 
         sendFromExtension({
             type: 'commitsLoaded',
@@ -680,7 +680,7 @@ describe('log mode: clear filters', () => {
         // Sort arrow reset (no column sorted -> blank arrows).
         expect(authorTh.querySelector('.sort-arrow')?.textContent).toBe('');
         // Reloaded from scratch.
-        expect(api.postMessage).toHaveBeenCalledWith({ type: 'requestCommits', offset: 0, count: 100 });
+        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'requestCommits', offset: 0, count: 100 }));
     });
 
     it('clears filters and resets sort via the commit-panel menu too', async () => {
@@ -699,7 +699,7 @@ describe('log mode: clear filters', () => {
         click(document.getElementById('ctx-commit-clear-filters')!);
 
         expect(authorTh.querySelector('.sort-arrow')?.textContent).toBe('');
-        expect(api.postMessage).toHaveBeenCalledWith({ type: 'requestCommits', offset: 0, count: 100 });
+        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'requestCommits', offset: 0, count: 100 }));
     });
 
     it('clears an active date-range filter too, not just text filters', async () => {
@@ -773,35 +773,23 @@ describe('log mode: file context menu actions', () => {
         return { api, fileRow };
     }
 
-    it('sends compareWithPrevious with the previous row sha', async () => {
+    it('sends compareWithPrevious for the commit, not the next row', async () => {
         const { api } = await setupWithSelectedFile();
         click(document.getElementById('ctx-compare')!);
-        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-            type: 'compareWithPrevious',
-            sha: 'h1',
-            previousSha: 'h2',
-            filePath: 'a.ts',
-            status: 'M',
-        }));
+        const sent = api.postMessage.mock.calls[0][0];
+        expect(sent).toMatchObject({ type: 'compareWithPrevious', sha: 'h1', filePath: 'a.ts', status: 'M' });
+        expect(sent).not.toHaveProperty('previousSha');
     });
 
-    it('sends compareWithPrevious with no previousSha when the selected commit is the last row', async () => {
+    it('drops a commit page that a reload has superseded', async () => {
         const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
-        sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'h1' })], hasMore: false });
-        sendFromExtension({
-            type: 'commitDetailsLoaded',
-            detail: { hash: 'h1', shortHash: 'h1', authorName: 'A', authorEmail: 'a', authorDate: '2024-01-01', body: '' },
-            files: [file({ path: 'a.ts', status: 'M' })],
-        });
-        api.postMessage.mockClear();
-        rightClick(document.querySelector('#files-tbody tr.data-row')!);
-        click(document.getElementById('ctx-compare')!);
+        const first = api.postMessage.mock.calls.find(c => c[0].type === 'requestCommits')![0].requestId;
+        sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'old' })], hasMore: false, requestId: first + 1 });
+        sendFromExtension({ type: 'error', message: 'late', request: 'requestCommits', requestId: first + 1 });
+        expect(document.querySelectorAll('#commit-tbody tr.data-row')).toHaveLength(0);
 
-        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
-            type: 'compareWithPrevious',
-            sha: 'h1',
-            previousSha: undefined,
-        }));
+        sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'new' })], hasMore: false, requestId: first });
+        expect(document.querySelectorAll('#commit-tbody tr.data-row')).toHaveLength(1);
     });
 
     it('sends compareWithWorkingTree', async () => {
@@ -1024,6 +1012,26 @@ describe('log mode: commit context menu', () => {
         expect(api.postMessage).toHaveBeenCalledWith({ type: 'compareRevisions', sha1: 'older', sha2: 'newer' });
     });
 
+    it('keeps git order for older/newer when the table is sorted by a column', async () => {
+        const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        sendFromExtension({
+            type: 'commitsLoaded',
+            commits: [commit({ hash: 'newer', authorName: 'B' }), commit({ hash: 'older', authorName: 'A' })],
+            hasMore: false,
+        });
+        click(document.querySelector('#commit-table th[data-col="authorName"]')!);
+        const rows = document.querySelectorAll<HTMLElement>('#commit-tbody tr.data-row');
+        expect(rows[0].dataset.sha).toBe('older');
+
+        click(document.querySelector('#commit-tbody tr[data-sha="newer"]')!);
+        click(document.querySelector('#commit-tbody tr[data-sha="older"]')!, { ctrlKey: true });
+        rightClick(document.getElementById('commit-list-panel')!);
+        api.postMessage.mockClear();
+        click(document.getElementById('ctx-compare-revisions')!);
+
+        expect(api.postMessage).toHaveBeenCalledWith({ type: 'compareRevisions', sha1: 'older', sha2: 'newer' });
+    });
+
     it('does nothing if Compare Selected Revisions is invoked without exactly 2 selected', async () => {
         const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
         sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'h1' })], hasMore: false });
@@ -1041,7 +1049,33 @@ describe('log mode: commit context menu', () => {
         expect(document.getElementById('ctx-compare-revisions')?.style.display).toBe('none');
     });
 
-    it('hides the separator leading into Compare Selected Revisions alongside it', async () => {
+    it('offers "Compare with Working Tree" only for exactly one selected commit', async () => {
+        const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        sendFromExtension({
+            type: 'commitsLoaded',
+            commits: [commit({ hash: 'h1' }), commit({ hash: 'h2' })],
+            hasMore: false,
+        });
+
+        // h1 is auto-selected on load.
+        rightClick(document.getElementById('commit-list-panel')!);
+        const item = document.getElementById('ctx-compare-commit-working')!;
+        expect(item.style.display).toBe('');
+        api.postMessage.mockClear();
+        click(item);
+        expect(api.postMessage).toHaveBeenCalledWith({ type: 'compareCommitWithWorkingTree', sha: 'h1' });
+
+        // Two selected: hidden (Compare Selected Revisions takes over), and
+        // invoking it anyway does nothing.
+        click(document.querySelector('#commit-tbody tr[data-sha="h2"]')!, { ctrlKey: true });
+        rightClick(document.getElementById('commit-list-panel')!);
+        expect(item.style.display).toBe('none');
+        api.postMessage.mockClear();
+        click(item);
+        expect(api.postMessage).not.toHaveBeenCalled();
+    });
+
+    it('hides the separator leading into the compare items alongside them', async () => {
         await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
         sendFromExtension({
             type: 'commitsLoaded',
@@ -1049,16 +1083,34 @@ describe('log mode: commit context menu', () => {
             hasMore: false,
         });
 
-        // Exactly one selected (h1, auto-selected on load): both hide, or
-        // the menu would open on a stray separator line with nothing above
-        // it.
+        // Exactly one selected (h1, auto-selected on load): Compare with
+        // Working Tree shows, so the separator below it does too.
         rightClick(document.getElementById('commit-list-panel')!);
         expect(document.getElementById('ctx-compare-revisions')?.style.display).toBe('none');
+        expect(document.getElementById('ctx-compare-separator')?.style.display).toBe('');
+
+        // Nothing selected (ctrl-click h1 off): Compare Branch still applies.
+        click(document.querySelector('#commit-tbody tr[data-sha="h1"]')!, { ctrlKey: true });
+        rightClick(document.getElementById('commit-list-panel')!);
+        expect(document.getElementById('ctx-compare-separator')?.style.display).toBe('');
+
+        // In line history there's no branch item either, so with nothing
+        // selected the separator must hide or the menu opens on a stray line.
+        await loadWebview({ mode: 'log', targetPath: '/repo/a.ts', isFile: true, lineStart: 1, lineEnd: 2 });
+        sendFromExtension({
+            type: 'commitsLoaded',
+            commits: [commit({ hash: 'h1' }), commit({ hash: 'h2' })],
+            hasMore: false,
+        });
+        click(document.querySelector('#commit-tbody tr[data-sha="h1"]')!, { ctrlKey: true });
+        rightClick(document.getElementById('commit-list-panel')!);
         expect(document.getElementById('ctx-compare-separator')?.style.display).toBe('none');
 
+        // Two selected: Compare Selected Revisions and its separator show.
+        click(document.querySelector('#commit-tbody tr[data-sha="h1"]')!, { ctrlKey: true });
+        click(document.querySelector('#commit-tbody tr[data-sha="h2"]')!, { ctrlKey: true });
+
         // Exactly two selected: both show.
-        const row2 = document.querySelector('#commit-tbody tr[data-sha="h2"]')!;
-        click(row2, { ctrlKey: true });
         rightClick(document.getElementById('commit-list-panel')!);
         expect(document.getElementById('ctx-compare-revisions')?.style.display).toBe('');
         expect(document.getElementById('ctx-compare-separator')?.style.display).toBe('');
@@ -1198,7 +1250,7 @@ describe('log mode: additional selection + refresh + navigation behavior', () =>
         rightClick(document.getElementById('commit-list-panel')!);
         click(document.getElementById('ctx-commit-refresh')!);
 
-        expect(api.postMessage).toHaveBeenCalledWith({ type: 'requestCommits', offset: 0, count: 100 });
+        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'requestCommits', offset: 0, count: 100 }));
     });
 
     it('reloads commits from the file-panel Refresh item', async () => {
@@ -1208,7 +1260,7 @@ describe('log mode: additional selection + refresh + navigation behavior', () =>
         api.postMessage.mockClear();
         click(document.getElementById('ctx-refresh')!);
 
-        expect(api.postMessage).toHaveBeenCalledWith({ type: 'requestCommits', offset: 0, count: 100 });
+        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'requestCommits', offset: 0, count: 100 }));
     });
 
     it('sends compareWithPrevious on file row double-click when a commit is selected', async () => {
@@ -1277,7 +1329,7 @@ describe('log mode: additional selection + refresh + navigation behavior', () =>
 
         api.postMessage.mockClear();
         triggerLoadMoreIntersection(true);
-        expect(api.postMessage).toHaveBeenCalledWith({ type: 'requestCommits', offset: 1, count: 100 });
+        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'requestCommits', offset: 1, count: 100 }));
     });
 
     it('does not load more when the sentinel intersects but hasMore is false', async () => {
@@ -1524,5 +1576,138 @@ describe('log mode: configurable page size', () => {
         expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'requestCommits', offset: 0, count: 100,
         }));
+    });
+});
+
+describe('log mode: compare working tree with branch submenu', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    it('lists branches and posts compareBranchWithWorkingTree for the one clicked', async () => {
+        const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'h1' })], hasMore: false });
+
+        api.postMessage.mockClear();
+        rightClick(document.getElementById('commit-list-panel')!);
+        click(document.getElementById('ctx-compare-branch')!);
+        expect(api.postMessage).toHaveBeenCalledWith({ type: 'requestBranches' });
+        sendFromExtension({ type: 'branchesLoaded', branches: ['main', 'feature/x'] });
+
+        const items = Array.from(document.querySelectorAll('#branches-submenu .context-menu-item')).map(el => el.textContent);
+        // No "All" row and no checkmarks - that's the filter menu, not this one.
+        expect(items).toEqual(['main', 'feature/x']);
+
+        api.postMessage.mockClear();
+        click(document.querySelectorAll('#branches-submenu .context-menu-item')[1]);
+        expect(api.postMessage).toHaveBeenCalledWith({ type: 'compareBranchWithWorkingTree', ref: 'feature/x' });
+        expect(document.getElementById('commit-context-menu')?.style.display).toBe('none');
+    });
+
+    it('switches the shared submenu between filter and compare modes', async () => {
+        await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'h1' })], hasMore: false });
+        rightClick(document.getElementById('commit-list-panel')!);
+        click(document.getElementById('ctx-branches')!);
+        sendFromExtension({ type: 'branchesLoaded', branches: ['main'] });
+        expect(document.querySelector('#branches-submenu')?.textContent).toContain('All');
+
+        click(document.getElementById('ctx-compare-branch')!);
+        expect(document.getElementById('branches-submenu')?.style.display).toBe('block');
+        expect(document.querySelector('#branches-submenu')?.textContent).not.toContain('All');
+
+        // Clicking the same item again closes it.
+        click(document.getElementById('ctx-compare-branch')!);
+        expect(document.getElementById('branches-submenu')?.style.display).toBe('none');
+
+        // And the filter menu still works afterwards.
+        click(document.getElementById('ctx-branches')!);
+        expect(document.querySelector('#branches-submenu')?.textContent).toContain('All');
+    });
+
+    it('is hidden in line-history mode', async () => {
+        await loadWebview({ mode: 'log', targetPath: '/repo/a.ts', isFile: true, lineStart: 3, lineEnd: 5 });
+        sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'h1' })], hasMore: false });
+        rightClick(document.getElementById('commit-list-panel')!);
+        expect(document.getElementById('ctx-compare-branch')?.style.display).toBe('none');
+    });
+});
+
+describe('log mode: compare branch submenu lists tags', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    it('shows tags after the branches and can compare against one', async () => {
+        const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'h1' })], hasMore: false });
+        rightClick(document.getElementById('commit-list-panel')!);
+        click(document.getElementById('ctx-compare-branch')!);
+        sendFromExtension({ type: 'branchesLoaded', branches: ['main'], tags: ['v1.0.0'] });
+
+        const items = Array.from(document.querySelectorAll('#branches-submenu .context-menu-item'));
+        expect(items.map(el => el.textContent)).toEqual(['main', 'v1.0.0']);
+        expect(document.querySelectorAll('#branches-submenu .context-menu-separator')).toHaveLength(1);
+
+        api.postMessage.mockClear();
+        click(items[1]);
+        expect(api.postMessage).toHaveBeenCalledWith({ type: 'compareBranchWithWorkingTree', ref: 'v1.0.0' });
+    });
+});
+
+describe('errors', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    it('lets the commit list retry after a failed page', async () => {
+        await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        sendFromExtension({ type: 'commitsLoaded', commits: [commit({ hash: 'h1' })], hasMore: true });
+        const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        api.postMessage.mockClear();
+        // The initial request is in flight: the sentinel must not double it up.
+        triggerLoadMoreIntersection(true);
+        expect(api.postMessage).not.toHaveBeenCalled();
+
+        sendFromExtension({ type: 'error', message: 'boom', request: 'requestCommits' });
+        triggerLoadMoreIntersection(true);
+        expect(api.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'requestCommits' }));
+    });
+});
+
+describe('log mode: commit and file actions', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '';
+    });
+
+    it('right-clicking another commit selects it, so the menu acts on that one', async () => {
+        const { api } = await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        sendFromExtension({
+            type: 'commitsLoaded',
+            commits: [commit({ hash: 'h1' }), commit({ hash: 'h2' })],
+            hasMore: false,
+        });
+
+        rightClick(document.querySelector('#commit-tbody tr[data-sha="h2"]')!);
+        click(document.getElementById('ctx-copy-sha')!);
+        expect(navigator.clipboard.writeText).toHaveBeenCalledWith('h2');
+
+        rightClick(document.querySelector('#commit-tbody tr[data-sha="h2"]')!);
+        click(document.getElementById('ctx-copy-message')!);
+        expect(api.postMessage).toHaveBeenCalledWith({ type: 'copyCommitMessage', sha: 'h2' });
+    });
+
+    it('keeps a two-commit selection on right-click, and hides the copy items', async () => {
+        await loadWebview({ mode: 'log', targetPath: '/repo', isFile: false });
+        sendFromExtension({
+            type: 'commitsLoaded',
+            commits: [commit({ hash: 'h1' }), commit({ hash: 'h2' })],
+            hasMore: false,
+        });
+        click(document.querySelector('#commit-tbody tr[data-sha="h2"]')!, { ctrlKey: true });
+
+        rightClick(document.querySelector('#commit-tbody tr[data-sha="h2"]')!);
+        expect(document.getElementById('ctx-compare-revisions')?.style.display).toBe('');
+        expect(document.getElementById('ctx-copy-sha')?.style.display).toBe('none');
     });
 });

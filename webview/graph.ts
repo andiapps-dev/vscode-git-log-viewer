@@ -1,6 +1,6 @@
 // Commit-graph layout: turns a list of {hash, parentHashes} into per-row
 // lane positions + connecting line segments a renderer can draw directly,
-// with no DOM/rendering concerns here - see main.ts for the SVG column
+// with no DOM/rendering concerns here - see graphView.ts for the SVG column
 // that consumes this. Two composable stages:
 //
 //   1. compressToIncluded() - collapses the real parent chain down to just
@@ -103,7 +103,7 @@ export interface GraphRow {
 }
 
 // Same hue-stepping approach as blame's per-commit row coloring (see
-// `hue = (i * 47) % 360` in main.ts) for a consistent, cheap way to spread
+// `hue = (i * 47) % 360` in blame.ts) for a consistent, cheap way to spread
 // colors apart without a fixed palette running out. Higher lightness/no
 // alpha here versus blame's 0.12-alpha background tint - these are drawn as
 // opaque line strokes, not a wash under text, so they need to read clearly

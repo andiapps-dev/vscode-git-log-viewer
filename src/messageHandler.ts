@@ -9,6 +9,10 @@ import {
     CompareWithPreviousMessage,
     CompareWithWorkingTreeMessage,
     CompareFileMessage,
+    CompareCommitWithWorkingTreeMessage,
+    CompareBranchWithWorkingTreeMessage,
+    CopyCommitMessageMessage,
+    OpenFileMessage,
 } from './types';
 
 export interface MessageSender {
@@ -19,11 +23,15 @@ export interface DiffOpener {
     openDiff(leftSha: string, rightSha: string, filePath: string, oldPath?: string, status?: string): Promise<void>;
     openDiffWithWorkingTree(sha: string, filePath: string, status?: string): Promise<void>;
     openFileContents(sha: string, filePath: string): Promise<void>;
+    openWorkingFile(filePath: string): Promise<void>;
+    copyText(text: string): Promise<void>;
 }
 
 export interface PanelCreator {
     createBlamePanel(sha: string, filePath: string): void;
     createComparePanel(sha1: string, sha2: string, comparePath?: string): void;
+    createWorkingTreeComparePanel(sha: string, label: string, comparePath?: string): void;
+    createRefWorkingTreeComparePanel(ref: string, comparePath?: string): void;
     createFileLogPanel(filePath: string): void;
 }
 
@@ -65,6 +73,12 @@ export class MessageHandler {
                 case 'compareRevisions':
                     await this.onCompareRevisions(msg as { sha1: string; sha2: string });
                     break;
+                case 'compareCommitWithWorkingTree':
+                    await this.onCompareCommitWithWorkingTree(msg as CompareCommitWithWorkingTreeMessage);
+                    break;
+                case 'compareBranchWithWorkingTree':
+                    await this.onCompareBranchWithWorkingTree(msg as CompareBranchWithWorkingTreeMessage);
+                    break;
                 case 'requestCompareFiles':
                     await this.onRequestCompareFiles();
                     break;
@@ -83,13 +97,20 @@ export class MessageHandler {
                 case 'requestCommitRefs':
                     await this.onRequestCommitRefs(msg as { sha: string });
                     break;
+                case 'openFile':
+                    await this.diffOpener.openWorkingFile((msg as OpenFileMessage).filePath);
+                    break;
+                case 'copyCommitMessage':
+                    await this.onCopyCommitMessage(msg as CopyCommitMessageMessage);
+                    break;
                 case 'viewFileContents':
                     await this.onViewFileContents(msg as { sha: string; filePath: string });
                     break;
             }
         } catch (e: unknown) {
             const errMsg = e instanceof Error ? e.message : String(e);
-            this.sender.postMessage({ type: 'error', message: errMsg });
+            const { requestId } = msg as { requestId?: number };
+            this.sender.postMessage({ type: 'error', message: errMsg, request: message.type, requestId });
         }
     }
 
@@ -102,13 +123,13 @@ export class MessageHandler {
             // -L walks the whole history of the range in one shot; there's no
             // --skip/-N pagination for it, so only serve the first request.
             if (msg.offset > 0) {
-                this.sender.postMessage({ type: 'commitsLoaded', commits: [], hasMore: false });
+                this.sender.postMessage({ type: 'commitsLoaded', commits: [], hasMore: false, requestId: msg.requestId });
                 return;
             }
             const commits = await this.gitService.getLineHistory(
                 this.repoRoot, relativePath, lineStart, lineEnd, msg.after, msg.before,
             );
-            this.sender.postMessage({ type: 'commitsLoaded', commits, hasMore: false });
+            this.sender.postMessage({ type: 'commitsLoaded', commits, hasMore: false, requestId: msg.requestId });
             return;
         }
 
@@ -153,6 +174,7 @@ export class MessageHandler {
             type: 'commitsLoaded',
             commits,
             hasMore: commits.length === msg.count,
+            requestId: msg.requestId,
             ...(graphEdges ? { graphEdges } : {}),
         });
     }
@@ -170,17 +192,13 @@ export class MessageHandler {
     }
 
     private async onCompareWithPrevious(msg: CompareWithPreviousMessage): Promise<void> {
-        let previousSha = msg.previousSha || null;
-        if (!previousSha) {
-            try {
-                previousSha = await this.gitService.getPreviousFileCommit(
-                    this.repoRoot, msg.sha, msg.filePath,
-                );
-            } catch { /* */ }
+        let { parentSha, oldPath, status } = msg;
+        if (!status) {
+            const files = await this.gitService.getCommitFiles(this.repoRoot, msg.sha);
+            ({ parentSha, oldPath, status } = files.find(f => f.path === msg.filePath) ?? {});
         }
-        await this.diffOpener.openDiff(
-            previousSha || msg.sha, msg.sha, msg.filePath, msg.oldPath, msg.status,
-        );
+        const parent = parentSha || await this.gitService.getFirstParent(this.repoRoot, msg.sha);
+        await this.diffOpener.openDiff(parent || msg.sha, msg.sha, msg.filePath, oldPath, status);
     }
 
     private async onCompareWithWorkingTree(msg: CompareWithWorkingTreeMessage): Promise<void> {
@@ -197,16 +215,35 @@ export class MessageHandler {
             await this.diffOpener.openDiff(msg.sha1, msg.sha2, filePath);
             return;
         }
-        let comparePath: string | undefined;
-        if (this.initialState.targetPath) {
-            const rel = path.relative(this.repoRoot, this.initialState.targetPath);
-            if (rel) comparePath = rel;
-        }
-        this.panelCreator.createComparePanel(msg.sha1, msg.sha2, comparePath);
+        this.panelCreator.createComparePanel(msg.sha1, msg.sha2, this.scopedComparePath());
+    }
+
+    // The folder/file this log was opened on, repo-relative, or undefined
+    // for the repo root (nothing to scope to).
+    private scopedComparePath(): string | undefined {
+        if (!this.initialState.targetPath) return undefined;
+        const rel = path.relative(this.repoRoot, this.initialState.targetPath);
+        return rel || undefined;
+    }
+
+    private async onCompareCommitWithWorkingTree(msg: CompareCommitWithWorkingTreeMessage): Promise<void> {
+        this.panelCreator.createWorkingTreeComparePanel(msg.sha, msg.sha.substring(0, 8), this.scopedComparePath());
+    }
+
+    private async onCompareBranchWithWorkingTree(msg: CompareBranchWithWorkingTreeMessage): Promise<void> {
+        this.panelCreator.createRefWorkingTreeComparePanel(msg.ref, this.scopedComparePath());
     }
 
     private async onRequestCompareFiles(): Promise<void> {
         const { sha1, sha2 } = this.initialState;
+        if (sha1 && this.initialState.workingTree) {
+            const [files, detail1] = await Promise.all([
+                this.gitService.getDiffAgainstWorkingTree(this.repoRoot, sha1, this.initialState.comparePath),
+                this.gitService.getCommitDetail(this.repoRoot, sha1),
+            ]);
+            this.sender.postMessage({ type: 'compareFilesLoaded', files, detail1 });
+            return;
+        }
         if (!sha1 || !sha2) return;
         const [files, detail1, detail2] = await Promise.all([
             this.gitService.getDiffBetween(this.repoRoot, sha1, sha2, this.initialState.comparePath),
@@ -223,6 +260,13 @@ export class MessageHandler {
 
     private async onCompareFile(msg: CompareFileMessage): Promise<void> {
         const { sha1, sha2 } = this.initialState;
+        if (sha1 && this.initialState.workingTree) {
+            // No status: here 'D' means "deleted from the working tree", so
+            // the left side must still be read from sha1. The opener works
+            // out which side is missing for itself.
+            await this.diffOpener.openDiffWithWorkingTree(sha1, msg.filePath);
+            return;
+        }
         if (!sha1 || !sha2) return;
         await this.diffOpener.openDiff(sha1, sha2, msg.filePath, msg.oldPath, msg.status);
     }
@@ -255,13 +299,21 @@ export class MessageHandler {
     }
 
     private async onRequestBranches(): Promise<void> {
-        const branches = await this.gitService.listBranches(this.repoRoot);
-        this.sender.postMessage({ type: 'branchesLoaded', branches });
+        const [branches, tags] = await Promise.all([
+            this.gitService.listBranches(this.repoRoot),
+            this.gitService.listTags(this.repoRoot),
+        ]);
+        this.sender.postMessage({ type: 'branchesLoaded', branches, tags });
     }
 
     private async onRequestCommitRefs(msg: { sha: string }): Promise<void> {
         const { branches, tags } = await this.gitService.getContainingRefs(this.repoRoot, msg.sha);
         this.sender.postMessage({ type: 'commitRefsLoaded', sha: msg.sha, branches, tags });
+    }
+
+    private async onCopyCommitMessage(msg: CopyCommitMessageMessage): Promise<void> {
+        const detail = await this.gitService.getCommitDetail(this.repoRoot, msg.sha);
+        await this.diffOpener.copyText(detail.body);
     }
 
     private async onViewFileContents(msg: { sha: string; filePath: string }): Promise<void> {

@@ -12,9 +12,8 @@ export default defineConfig({
                 'src/messageHandler.ts',
                 'src/diffDocProvider.ts',
                 'src/utils.ts',
-                'webview/utils.ts',
-                'webview/main.ts',
-                'webview/graph.ts',
+                'src/escapeHtml.ts',
+                'webview/*.ts',
             ],
             exclude: ['src/__tests__/**', 'webview/__tests__/**'],
             thresholds: {
