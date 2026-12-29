@@ -484,7 +484,8 @@ td.col-deletions { text-align: right; color: var(--vscode-gitDecoration-deletedR
     font-family: var(--vscode-editor-fontFamily, monospace);
 }
 
-.blame-code {
+/* Has to outrank `.blame-row td`, or indentation collapses. */
+.blame-row td.blame-code {
     font-family: var(--vscode-editor-fontFamily, monospace);
     white-space: pre;
     color: var(--vscode-editor-foreground);

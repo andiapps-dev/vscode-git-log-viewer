@@ -1,3 +1,12 @@
+# Screenshots
+
+```
+./screenshots/capture.sh
+```
+
+Retakes the README's screenshots and `site/desktop.png` from a real VS Code on a
+virtual display. Run it after a change to the UI.
+
 # Demo recording
 
 Scripts to record a short animated-GIF demo of the extension's features, so

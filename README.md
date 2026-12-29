@@ -2,7 +2,7 @@
 
 A TortoiseGit-inspired git log viewer for VS Code. Right-click any file or folder in the Explorer — or a file open in the editor — to view its git history in an interactive, multi-panel tab.
 
-![Git Log Viewer demo](demo/output/git-log-viewer-demo.gif)
+![The log view: commit graph, commit details and the changed files](demo/screenshots/log.png)
 
 ## Features
 
@@ -55,6 +55,10 @@ When viewing a single file's log, comparing two revisions opens a direct diff of
 
 By default the comparison starts from the point where your current branch diverged from the chosen branch (the merge-base, like `git diff <branch>...`), so only your own changes are listed rather than everything that has since landed on that branch. Set `gitLogViewer.compareWithBranch.useMergeBase` to `false` to compare against the branch's current tip instead.
 
+![The Git Compare menu on a folder](demo/screenshots/compare-menu.png)
+
+![A folder compared with the default branch](demo/screenshots/compare-folder.png)
+
 ### File History
 Right-click any file in the changed files list and select **Show File Log** to open a new log tab scoped to just that file.
 
@@ -85,6 +89,8 @@ Right-click a file in the changed files list and select **Blame** to open an int
 - **Commit info panel** — hover over any line to see full commit details; click to lock the selection
 
 Blame is performed at the selected commit's revision, not HEAD.
+
+![The blame view with a commit's details](demo/screenshots/blame.png)
 
 ### Theme Support
 All views automatically adapt to your VS Code theme (dark, light, or high contrast) using native CSS variables.

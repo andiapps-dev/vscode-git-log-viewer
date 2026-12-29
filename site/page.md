@@ -23,7 +23,7 @@ desktop:
 - **Log dialog** with sortable, filterable columns and a date range that searches the full history.
 - **Commit graph** of branches and merges.
 - **File, folder and line history.**
-- **Compare revisions** by Ctrl+clicking two commits, or compare one with your working tree.
+- **Compare** two commits, or compare a file or folder in your working tree with any branch or tag.
 - **Interactive blame** at any revision.
 - Follows your light, dark or high contrast theme.
 
